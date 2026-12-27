@@ -1,11 +1,12 @@
 # Versions
 
 
-## 1.2.1-rc.1 (2026-12-27)
+## 1.2.1-rc.2 (2026-12-27)
 
 ### Corrections
 
 - Always answer the human, even after many actions
+- Use the new address of the project
 
 
 ## 1.2.0 (2026-12-27)
