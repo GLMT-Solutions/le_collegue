@@ -349,6 +349,38 @@
       "Administration": {
         "description": "How agents are set up and what they cost, as estimated from the published\nprices. All amounts are in millionths of a dollar, taxes excluded.",
         "properties": {
+          "auto_leave": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AutoLeave",
+                "description": "When all colleagues go on leave by themselves. Always there."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blocked_commands": {
+            "description": "The commands that can't be run on the computers of the human. Always there.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "budget": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Budget",
+                "description": "What all colleagues can spend together. Always there."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "colleagues": {
             "description": "All colleagues, since the start of the month.",
             "items": {
@@ -430,6 +462,93 @@
         ],
         "type": "string"
       },
+      "AutoLeave": {
+        "description": "When all colleagues go on leave by themselves.",
+        "properties": {
+          "days": {
+            "description": "After how many days without any action of the human, from 1 to 365. Null for never. It\ncan't be left out.",
+            "example": 5,
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "days"
+        ],
+        "type": "object"
+      },
+      "BlockedCommands": {
+        "description": "The commands that can't be run on the computers of the human, even if they approve them.",
+        "properties": {
+          "commands": {
+            "description": "At most 200 commands, such as `sudo`, or their first words, such as `git push`. A final\n`*` stands for any end.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "commands"
+        ],
+        "type": "object"
+      },
+      "Budget": {
+        "description": "What all colleagues can spend together each month. Once this is reached, they do nothing\nuntil the next month: their last requests may exceed it a little.",
+        "properties": {
+          "alert": {
+            "description": "From which percentage of it the human is alerted, from 1 to 99. Null to be alerted only\nonce it is spent. It can't be left out.",
+            "example": 80,
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "monthly": {
+            "description": "In millionths of a dollar. Null for no limit. It can't be left out.",
+            "example": 20000000,
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "monthly",
+          "alert"
+        ],
+        "type": "object"
+      },
+      "BudgetAlert": {
+        "description": "Tells that a [`Budget`] is almost spent, or is spent if both amounts are the same or the\nfirst one is higher.",
+        "properties": {
+          "monthly": {
+            "description": "See [`Budget`].",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "spent": {
+            "description": "Since the start of the month, in millionths of a dollar.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "spent",
+          "monthly"
+        ],
+        "type": "object"
+      },
       "Cap": {
         "description": "What a colleague can spend each month. Once this is reached, it does nothing\nuntil the next month: its last request may exceed it a little.",
         "properties": {
@@ -457,6 +576,20 @@
         ],
         "type": "string"
       },
+      "ClaimedCommand": {
+        "description": "Replies to a [`CommandClaim`].",
+        "properties": {
+          "id": {
+            "description": "Identifies it, to give its result. Null if it must not be run: it is not waited for, or\nnot yet.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "Colleague": {
         "description": "An agent, to which one writes and gives missions.",
         "properties": {
@@ -472,6 +605,17 @@
             "description": "Its role and how to behave, in this conversation and all its missions.\nEmpty if nothing was said.",
             "example": "You are our accountant. Be formal.",
             "type": "string"
+          },
+          "leave": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Leave",
+                "description": "Null unless it is on leave."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "model": {
             "description": "The id of the [`Model`] that it usually relies on. Null for the one of the server.",
@@ -533,6 +677,63 @@
         },
         "required": [
           "spent"
+        ],
+        "type": "object"
+      },
+      "CommandClaim": {
+        "description": "Asks for a command that the human just approved.",
+        "properties": {
+          "command": {
+            "description": "Exactly the one that was approved.",
+            "type": "string"
+          },
+          "mission_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mission_id",
+          "command"
+        ],
+        "type": "object"
+      },
+      "CommandOutcome": {
+        "description": "What came out of a command.",
+        "properties": {
+          "code": {
+            "description": "Zero if it worked. Null if it was stopped, or did not start.",
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "is_cut": {
+            "description": "Whether it printed more than that.",
+            "type": "boolean"
+          },
+          "output": {
+            "description": "What it printed.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "output"
+        ],
+        "type": "object"
+      },
+      "Computer": {
+        "description": "A computer on which colleagues can ask to run commands.",
+        "properties": {
+          "system": {
+            "description": "Its system and its shell, for colleagues to write commands that work there.",
+            "example": "macOS, zsh",
+            "type": "string"
+          }
+        },
+        "required": [
+          "system"
         ],
         "type": "object"
       },
@@ -1485,6 +1686,21 @@
       "GeneralChannel": {
         "description": "The channel shared with all colleagues.",
         "properties": {
+          "away": {
+            "description": "Whether all colleagues are on leave because the human did nothing for long, see\n[`AutoLeave`]. A message calls them back.",
+            "type": "boolean"
+          },
+          "budget": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BudgetAlert",
+                "description": "Null unless the [`Budget`] of the month is almost spent, or is spent."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "unread": {
             "description": "How many messages of colleagues are unread.",
             "minimum": 0,
@@ -1579,6 +1795,24 @@
         ],
         "type": "object"
       },
+      "Leave": {
+        "description": "A time during which a colleague decides nothing.",
+        "properties": {
+          "back": {
+            "description": "The day it is back, for the server: tomorrow at the earliest. Null to wait for the\nhuman. It can't be left out.",
+            "example": "2027-01-04",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "back"
+        ],
+        "type": "object"
+      },
       "Member": {
         "description": "A colleague who took part in a project.",
         "properties": {
@@ -1601,6 +1835,10 @@
       "Mission": {
         "description": "An objective given to a colleague.",
         "properties": {
+          "away": {
+            "description": "Whether it waits because its colleague is on leave, whatever its state.",
+            "type": "boolean"
+          },
           "colleague_id": {
             "description": "Null if nobody is in charge of it. This never happens to a conversation.",
             "format": "uuid",
@@ -3091,7 +3329,7 @@
       "name": "Apache-2.0"
     },
     "title": "Le collègue",
-    "version": "1.1.0"
+    "version": "1.2.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -3149,6 +3387,139 @@
           }
         },
         "summary": "Get how agents are set up and what they cost",
+        "tags": [
+          "administration"
+        ]
+      }
+    },
+    "/v1/administration/auto-leave": {
+      "put": {
+        "description": "After this number of days without any action of the human: nothing written, changed or\nread, and no app that connects. They decide nothing until the human writes to one of them.",
+        "operationId": "set_auto_leave",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoLeave"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoLeave"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Invalid number of days"
+          }
+        },
+        "summary": "Choose when all colleagues go on leave by themselves",
+        "tags": [
+          "administration"
+        ]
+      }
+    },
+    "/v1/administration/blocked-commands": {
+      "put": {
+        "description": "Even if the human approves them. This replaces the whole list. It stops mistakes, not all\nways to hide a command.",
+        "operationId": "block_commands",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BlockedCommands"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlockedCommands"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Invalid command"
+          }
+        },
+        "summary": "Choose the commands that can't be run on computers",
+        "tags": [
+          "administration"
+        ]
+      }
+    },
+    "/v1/administration/budget": {
+      "put": {
+        "description": "Each month. The human is alerted once before that, and again once it is spent: colleagues\nthen do nothing until the next month. If they were stopped by the previous limit, they go\non at once unless they are over the new one.",
+        "operationId": "set_budget",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Budget"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Budget"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The price of a model is not known"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Invalid percentage"
+          }
+        },
+        "summary": "Limit what all colleagues spend together",
         "tags": [
           "administration"
         ]
@@ -3368,6 +3739,100 @@
         ]
       }
     },
+    "/v1/colleagues/{id}/leave": {
+      "delete": {
+        "description": "It goes on at once with what it was doing. This changes nothing if it is not on leave.",
+        "operationId": "end_leave",
+        "parameters": [
+          {
+            "description": "Id of the colleague",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Colleague"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unknown colleague"
+          }
+        },
+        "summary": "End the leave of a colleague",
+        "tags": [
+          "colleagues"
+        ]
+      },
+      "put": {
+        "description": "It decides nothing, in its conversation and all its missions, until the day it is back\nor until its leave is ended. If it is busy, it stops after its current step. It reads\nwhat is written in its conversation once back, but gets no message of the general channel.",
+        "operationId": "start_leave",
+        "parameters": [
+          {
+            "description": "Id of the colleague",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Leave"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Colleague"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unknown colleague, or it would already be back"
+          }
+        },
+        "summary": "Put a colleague on leave",
+        "tags": [
+          "colleagues"
+        ]
+      }
+    },
     "/v1/colleagues/{id}/model": {
       "put": {
         "description": "In its conversation and all its missions, except those that have their own model. It does\nfrom its next decision, without being woken up.",
@@ -3534,6 +3999,135 @@
         "summary": "Choose when a colleague makes its daily round",
         "tags": [
           "colleagues"
+        ]
+      }
+    },
+    "/v1/computers/claims": {
+      "post": {
+        "description": "A client must only ask for a command that the human approved in it, on this computer: the\nserver never says what to run. It is given once, some moments after its approval.",
+        "operationId": "claim_command",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandClaim"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClaimedCommand"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Take a command that was just approved, to run it",
+        "tags": [
+          "computers"
+        ]
+      }
+    },
+    "/v1/computers/commands/{id}": {
+      "put": {
+        "operationId": "finish_command",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandOutcome"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Nobody waits for it anymore"
+          }
+        },
+        "summary": "Give the result of a command",
+        "tags": [
+          "computers"
+        ]
+      }
+    },
+    "/v1/computers/{id}": {
+      "delete": {
+        "operationId": "withdraw_computer",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        },
+        "summary": "No longer let agents run commands on a computer",
+        "tags": [
+          "computers"
+        ]
+      },
+      "put": {
+        "description": "To be repeated each minute: this is forgotten after some minutes. The id is chosen by the\nclient.",
+        "operationId": "offer_computer",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Computer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {}
+        },
+        "summary": "Let agents ask to run commands on a computer",
+        "tags": [
+          "computers"
         ]
       }
     },
@@ -5267,6 +5861,10 @@
     {
       "description": "What agents cost, and how they are set up",
       "name": "administration"
+    },
+    {
+      "description": "Where the human lets agents run commands",
+      "name": "computers"
     },
     {
       "description": "What changes, as it happens",
