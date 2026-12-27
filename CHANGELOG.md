@@ -1,6 +1,13 @@
 # Versions
 
 
+## 1.2.1-rc.1 (2026-12-27)
+
+### Corrections
+
+- Always answer the human, even after many actions
+
+
 ## 1.2.0 (2026-12-27)
 
 ### Nouveautés
