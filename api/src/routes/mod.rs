@@ -5,6 +5,7 @@
 
 mod administration;
 mod colleagues;
+mod computer;
 mod error;
 mod extract;
 mod files;
@@ -60,6 +61,7 @@ type Shared = Arc<Supervisor>;
         (name = "projects", description = "What agents do together, and who did what"),
         (name = "files", description = "What agents work with and produce"),
         (name = "administration", description = "What agents cost, and how they are set up"),
+        (name = "computers", description = "Where the human lets agents run commands"),
         (name = "updates", description = "What changes, as it happens"),
         (name = "health", description = "State of the server"),
     )
@@ -89,6 +91,7 @@ fn private_routes() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
         .nest("/v1/administration", administration::router())
         .nest("/v1/colleagues", colleagues::router())
+        .nest("/v1/computers", computer::router())
         .nest("/v1/files", files::router())
         .nest("/v1/general", general::router())
         .nest("/v1/missions", missions::router())
@@ -121,7 +124,10 @@ pub fn router(supervisor: Arc<Supervisor>, token: Secret, host: Option<String>) 
     let (metrics, _) = metrics_routes()
         .layer(authenticated.clone())
         .split_for_parts();
-    let router = public_routes().merge(private_routes().layer(authenticated));
+    let seen = middleware::from_fn_with_state(Arc::clone(&supervisor), seen);
+    // The last layer comes first.
+    let private = private_routes().layer(seen).layer(authenticated);
+    let router = public_routes().merge(private);
     let (router, _) = router.split_for_parts();
 
     router
@@ -169,6 +175,29 @@ async fn authenticated(
         Some(sent) if token.matches(sent) => Ok(next.run(request).await),
         _ => Err(ApiError::unauthorized()),
     }
+}
+
+/// Remembers that the human is there. Apps refresh what they show and look for updates by
+/// themselves: only what changes something counts, and the version, asked when an app starts.
+async fn seen(
+    State(supervisor): State<Shared>,
+    request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    let path = request.uri().path();
+    let is_human = match path {
+        "/v1/version" => true,
+        // Apps tell by themselves that they are there.
+        _ => !request.method().is_safe() && !path.starts_with("/v1/computers/"),
+    };
+    if is_human {
+        blocking(supervisor, |supervisor| {
+            supervisor.saw_human();
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(next.run(request).await)
 }
 
 /// The store only accepts times that fit.

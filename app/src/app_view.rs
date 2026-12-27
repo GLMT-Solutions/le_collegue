@@ -19,7 +19,6 @@ use crate::colleague_form::{ColleagueForm, Created};
 use crate::components::{FileOpener, TOP_BAR_HEIGHT, presence, toast_info};
 use crate::file_viewer::{FileViewer, save_and_open};
 use crate::i18n::{APP_NAME, tr};
-use crate::labels;
 use crate::mission_form::{self, MissionForm};
 use crate::palette::{Command, Palette, TogglePalette};
 use crate::route::{Navigate, Route};
@@ -29,6 +28,7 @@ use crate::screens::{
 };
 use crate::state::{Live, Missions, News, Place, Seen, find, is_previewable, last_message};
 use crate::theme::scaled;
+use crate::{computer, labels};
 
 /// The frame around screens, which also decides which one is shown.
 pub struct AppView {
@@ -49,6 +49,8 @@ pub struct AppView {
     channels: HashMap<Place, Entity<ChannelScreen>>,
     /// The latest one, maybe closed.
     palette: Option<Entity<Palette>>,
+    /// Tells the server that commands can be run here. Stops when dropped.
+    _presence: gpui::Task<()>,
 }
 
 /// Emitted when the human wants to use another API.
@@ -57,6 +59,8 @@ pub struct SignOut;
 /// Emitted when the human chose another language.
 pub struct LanguageChanged;
 
+/// Identifies the notification about the budget.
+const BUDGET: &str = "budget";
 /// Longest text of a notification of the system, in characters.
 const MAX_NOTIFICATION: usize = 200;
 
@@ -106,6 +110,16 @@ impl AppView {
             });
         });
 
+        if let Some(permission) = computer::permission(cx) {
+            cx.observe(&permission, |this, _, cx| {
+                this._presence = computer::tell(&this.api, true, cx);
+                // Some screens show what can be approved here.
+                cx.refresh_windows();
+            })
+            .detach();
+        }
+        let presence = computer::tell(&api, false, cx);
+
         let general = cx.new(|cx| {
             let api = Arc::clone(&api);
             ChannelScreen::new(api, &live, missions.clone(), Place::General, window, cx)
@@ -124,6 +138,7 @@ impl AppView {
             notified: HashMap::new(),
             channels: HashMap::from([(Place::General, general)]),
             palette: None,
+            _presence: presence,
         }
     }
 
@@ -162,7 +177,10 @@ impl AppView {
             return;
         };
         // They were read, maybe elsewhere.
-        let is_clear = |tag: &SharedString| seen.is_clear(tag.parse().ok(), missions);
+        let is_clear = |tag: &SharedString| match tag.as_ref() {
+            BUDGET => seen.is_budget_clear(),
+            _ => seen.is_clear(tag.parse().ok(), missions),
+        };
         let read: Vec<_> = self
             .notified
             .keys()
@@ -185,6 +203,13 @@ impl AppView {
     fn tell(&mut self, news: News, cx: &mut Context<Self>) {
         let missions = self.missions.read(cx);
         match news {
+            News::Budget => {
+                if let Some(alert) = missions.budget_alert() {
+                    let text = labels::budget_alert(alert);
+                    let title = tr!("budget-title");
+                    self.notify(BUDGET.into(), title, &text, Route::Administration, cx);
+                }
+            }
             News::Message(place) => {
                 let last = last_message(&self.api, place, missions, cx);
                 cx.spawn(async move |this, cx| {
@@ -1825,6 +1850,131 @@ mod tests {
         assert_eq!(cap(), None);
         let route = view.read_with(cx, |view, _| view.route);
         assert_eq!(route, Route::Administration);
+    }
+
+    #[gpui::test]
+    fn commands_are_allowed_by_the_human(cx: &mut TestAppContext) {
+        let folder = std::env::temp_dir().join(format!("app-test-{}", uuid::Uuid::new_v4()));
+        cx.update(|cx| computer::init(Some(folder.join("computer.json")), cx));
+        let (demo, _, cx) = open_app(cx);
+        let is_enabled = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| !computer::is_refused(protocol::RUN_ON_COMPUTER, cx))
+        };
+        click(cx, "administration");
+        click(cx, "tab-settings");
+        click(cx, "run-commands");
+        assert!(!is_enabled(cx));
+        click(cx, "confirm");
+        assert!(is_enabled(cx));
+        click(cx, "run-commands");
+        assert!(!is_enabled(cx));
+
+        click(cx, "blocked-commands");
+        cx.simulate_keystrokes("secondary-a backspace");
+        cx.simulate_input("git push");
+        click(cx, "save-blocked");
+        let blocked = demo.administration().unwrap().blocked_commands;
+        assert_eq!(blocked.unwrap(), ["git push"]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn everyone_has_a_budget(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        let budget = || demo.administration().unwrap().budget.unwrap();
+        let refresh = |cx: &mut VisualTestContext| {
+            let live = view.read_with(cx, |view, _| view.live.clone());
+            live.update(cx, |_, cx| cx.emit(protocol::Update::Everything));
+            cx.run_until_parked();
+        };
+        let default = budget();
+        click(cx, "administration");
+        click(cx, "budget");
+        click(cx, "budget-alert");
+        cx.simulate_keystrokes("end 0");
+        click(cx, "save-budget");
+        // 800 %.
+        assert_eq!(budget(), default);
+        cx.simulate_keystrokes("backspace backspace backspace");
+        click(cx, "budget-amount");
+        cx.simulate_input("0,01");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let small = protocol::Budget {
+            monthly: Some(10_000),
+            alert: None,
+        };
+        assert_eq!(budget(), small);
+        assert!(cx.debug_bounds("save-budget").is_none());
+
+        // It is already spent: this is told everywhere.
+        refresh(cx);
+        click(cx, "channel-1");
+        assert!(cx.debug_bounds("budget-notice").is_some());
+        demo.set_budget(default).unwrap();
+        refresh(cx);
+        assert!(cx.debug_bounds("budget-notice").is_none());
+    }
+
+    #[gpui::test]
+    fn a_colleague_is_sent_on_leave_then_called_back(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        let marcel = || demo.colleagues().unwrap()[1].clone();
+        assert!(cx.debug_bounds("away").is_none());
+        click(cx, "administration");
+        click(cx, "tab-leaves");
+        click(cx, "send-away-1");
+        click(cx, "leave-1");
+        let back = marcel().leave.unwrap().back;
+        assert_eq!(back, jiff::ZonedDateTime::now().date().tomorrow().ok());
+        assert!(cx.debug_bounds("away").is_some());
+
+        // What is written meanwhile is kept, and nobody seems to reply.
+        click(cx, "channel-1");
+        cx.simulate_input("Bonnes vacances");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let live = view.read_with(cx, |view, _| view.live.clone());
+        live.update(cx, |_, cx| cx.emit(protocol::Update::Everything));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("replying").is_none());
+
+        click(cx, "administration");
+        click(cx, "tab-leaves");
+        click(cx, "call-back-1");
+        assert_eq!(marcel().leave, None);
+        assert!(cx.debug_bounds("away").is_none());
+    }
+
+    #[gpui::test]
+    fn everyone_on_leave_is_called_back_by_a_message(cx: &mut TestAppContext) {
+        let (demo, view, cx) = open_app(cx);
+        let refresh = |cx: &mut VisualTestContext| {
+            let live = view.read_with(cx, |view, _| view.live.clone());
+            live.update(cx, |_, cx| cx.emit(protocol::Update::Everything));
+            cx.run_until_parked();
+        };
+        assert!(cx.debug_bounds("notice").is_none());
+        demo.forget_human();
+        refresh(cx);
+        assert!(cx.debug_bounds("notice").is_some());
+        cx.simulate_input("Je suis de retour");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        refresh(cx);
+        assert!(cx.debug_bounds("notice").is_none());
+        assert!(!demo.general_channel().unwrap().away);
+
+        let days = || demo.administration().unwrap().auto_leave.unwrap().days;
+        assert_eq!(days(), Some(5));
+        click(cx, "administration");
+        click(cx, "tab-leaves");
+        click(cx, "auto-leave");
+        click(cx, "idle-14");
+        assert_eq!(days(), Some(14));
+        click(cx, "auto-leave");
+        click(cx, "idle-never");
+        assert_eq!(days(), None);
     }
 
     #[gpui::test]

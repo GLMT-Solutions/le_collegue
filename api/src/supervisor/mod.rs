@@ -1,7 +1,11 @@
 //! Runs agents, without knowing how they are administered.
 
 mod action;
+mod budget;
+mod computer;
+mod idle;
 mod images;
+mod leaves;
 mod missions;
 mod models;
 mod plugins;
@@ -25,7 +29,7 @@ use engine::{
     Watch,
 };
 use jiff::civil::Time;
-use protocol::{Model, Setup, Update};
+use protocol::{Leave, Model, Setup, Update};
 use skills::files::Workspace;
 use skills::manage::ChangeError;
 use store::{Expense, GeneralMessage, MissionOverview, Store, StoreError};
@@ -35,6 +39,8 @@ use uuid::Uuid;
 
 use ::plugins::Problem;
 pub use action::Action;
+use computer::Computers;
+use idle::Idle;
 use missions::OwnMissions;
 use plugins::Plugins;
 use worker::{Order, Worker};
@@ -155,6 +161,21 @@ pub enum SupervisorError {
     /// The agent is now waiting for something else than what was replied to.
     #[error("request {0} is not the one the agent is waiting for")]
     OutdatedRequest(usize),
+    /// The leave would already be over.
+    #[error("a colleague can't be back from leave before tomorrow")]
+    InvalidLeave,
+    /// This number of days can't be used.
+    #[error("colleagues go on leave after 1 to {} days", protocol::MAX_IDLE_DAYS)]
+    InvalidIdleDays,
+    /// This percentage can't be used.
+    #[error("the human is alerted from 1 to 99 % of the budget")]
+    InvalidBudget,
+    /// These commands can't be forbidden.
+    #[error("commands are words, without a star except at the end, and there are 200 at most")]
+    InvalidBlockedCommands,
+    /// No agent waits for the result of this command.
+    #[error("nobody waits for this command")]
+    UnknownCommand,
     /// This model can't be chosen.
     #[error("model {0:?} is not available")]
     UnknownModel(String),
@@ -211,6 +232,8 @@ pub struct MissionView {
     /// Whether an agent is in charge of the mission. `false` once it is over, or
     /// if the agent stopped because of an error.
     pub running: bool,
+    /// Whether it waits because its colleague is on leave.
+    pub away: bool,
 }
 
 impl MissionView {
@@ -230,6 +253,8 @@ pub struct ColleagueView {
     pub conversation: MissionView,
     /// When it looks by itself at what could help the human, if so.
     pub round: Option<Time>,
+    /// While it does nothing, if it is on leave.
+    pub leave: Option<Leave>,
     /// The model that it usually relies on, if it is not the one of the server.
     pub model: Option<String>,
     /// How many of its messages there are unread.
@@ -255,6 +280,10 @@ pub struct Supervisor {
     assigning: Mutex<()>,
     /// Dropped to stop looking at what happens outside.
     watching: Mutex<Option<Sender<()>>>,
+    /// Whether the human is still there.
+    idle: Arc<Idle>,
+    /// Where commands can be run.
+    computers: Computers,
     /// `None` once stopped, to end subscriptions.
     updates: Mutex<Option<broadcast::Sender<Update>>>,
 }
@@ -272,6 +301,7 @@ impl Supervisor {
         store: Store,
         factory: impl AgentFactory + 'static,
     ) -> Result<Arc<Self>, SupervisorError> {
+        let idle = Arc::new(Idle::read(&store)?);
         let supervisor = Arc::new_cyclic(|itself| Self {
             itself: itself.clone(),
             store: Arc::new(Mutex::new(store)),
@@ -280,6 +310,8 @@ impl Supervisor {
             workers: Arc::default(),
             assigning: Mutex::default(),
             watching: Mutex::default(),
+            idle,
+            computers: Computers::default(),
             updates: Mutex::new(Some(broadcast::Sender::new(MAX_LATE_UPDATES))),
         });
 
@@ -357,6 +389,7 @@ impl Supervisor {
     ) -> Result<ColleagueView, SupervisorError> {
         let colleague = Colleague::new(name)?.with_instructions(instructions)?;
         self.check_model(model)?;
+        self.check_price_for_all(model)?;
         self.store().save_colleague(&colleague)?;
         self.store().save_model(colleague.id(), model)?;
         let conversation = self.start_conversation(&colleague)?;
@@ -364,6 +397,7 @@ impl Supervisor {
             colleague,
             conversation,
             round: None,
+            leave: None,
             model: model.map(str::to_owned),
             unread: 0,
         })
@@ -473,6 +507,7 @@ impl Supervisor {
         conversations.retain(|overview| overview.mission.is_conversation());
         let unread = self.store().unread()?;
         let rounds = self.store().rounds()?;
+        let leaves = self.store().leaves()?;
         let mut models = self.store().models()?;
 
         let views = colleagues.into_iter().filter_map(move |colleague| {
@@ -483,6 +518,7 @@ impl Supervisor {
             Some(ColleagueView {
                 model: models.remove(&colleague.id()),
                 round: rounds.get(&colleague.id()).map(|it| rounds::time(it.at)),
+                leave: leaves.get(&colleague.id()).and_then(leaves::current),
                 unread: unread.get(&Some(colleague.id())).copied().unwrap_or(0),
                 colleague,
                 conversation: self.view(conversations.swap_remove(index)),
@@ -546,14 +582,16 @@ impl Supervisor {
         if colleagues.iter().any(is_named) {
             colleagues.retain(is_named);
         }
-        colleagues
-            .retain(|view| view.conversation.overview.mission.status() == MissionStatus::Active);
+        colleagues.retain(|view| {
+            let mission = &view.conversation.overview.mission;
+            mission.status() == MissionStatus::Active && !view.conversation.away
+        });
         Ok(colleagues)
     }
 
     /// Writes to all colleagues, or only to those that are named, such as
     /// `@Ada`. Returns the message and the ids of those who got it: neither the
-    /// paused ones, nor those stopped by an error.
+    /// paused ones, nor those on leave or stopped by an error.
     ///
     /// If some are busy, this waits for the end of their current step.
     ///
@@ -563,6 +601,7 @@ impl Supervisor {
     /// [`SupervisorError::Store`].
     pub fn announce(&self, text: &str) -> Result<(GeneralMessage, Vec<Uuid>), SupervisorError> {
         engine::check_message(text)?;
+        self.call_everyone_back();
         let colleagues = self.recipients(text)?;
 
         let at = SystemTime::now();
@@ -841,6 +880,7 @@ impl Supervisor {
     }
 
     fn engine(&self, snapshot: Snapshot, model: Option<&str>) -> Result<Engine, SupervisorError> {
+        let mission_id = snapshot.mission().id();
         let brain = self.brain(snapshot.mission(), model)?;
         let mut skills = self.skills(snapshot.mission());
         let is_conversation = snapshot.mission().is_conversation();
@@ -858,7 +898,12 @@ impl Supervisor {
             })
             .with_tools(move |colleague| {
                 let supervisor = owner.upgrade();
-                supervisor.map_or_else(Vec::new, |s| s.plugin_skills(colleague))
+                supervisor.map_or_else(Vec::new, |s| {
+                    let mut skills = s.plugin_skills(colleague);
+                    // First, not to be replaced by a tool with the same name.
+                    skills.insert(0, s.computer_skill(mission_id));
+                    skills
+                })
             })
             .with_budget(move |colleague, now| spending::budget(&store, colleague, now));
         engine = self.with_projects(engine);
@@ -915,7 +960,7 @@ impl Supervisor {
         let mut known = engine.journal().len();
         let mut project = engine.project();
         let workspace = self.factory.workspace();
-        let worker = Worker::spawn(engine, move |engine| {
+        let save = move |engine: &Engine| {
             lock(&store).save(&engine.snapshot())?;
 
             let new = &engine.journal()[known..];
@@ -949,7 +994,14 @@ impl Supervisor {
                 }
             }
             Ok(())
-        });
+        };
+        let (store, idle) = (Arc::clone(&self.store), Arc::clone(&self.idle));
+        let is_away = move |engine: &Engine| {
+            let colleague = engine.mission().colleague_id();
+            idle.is_everyone_away()
+                || colleague.is_some_and(|id| leaves::is_away(&lock(&store), id))
+        };
+        let worker = Worker::spawn(engine, save, is_away);
 
         let mut workers = self.workers();
         workers.retain(|_, worker| worker.is_running());
@@ -958,9 +1010,16 @@ impl Supervisor {
 
     fn view(&self, overview: MissionOverview) -> MissionView {
         let id = overview.mission.id();
-        let running = !overview.mission.status().is_terminal()
-            && self.workers().get(&id).is_some_and(Worker::is_running);
-        MissionView { overview, running }
+        let is_over = overview.mission.status().is_terminal();
+        let running = !is_over && self.workers().get(&id).is_some_and(Worker::is_running);
+        let colleague = overview.mission.colleague_id().filter(|_| !is_over);
+        let away = colleague
+            .is_some_and(|id| self.is_everyone_away() || leaves::is_away(&self.store(), id));
+        MissionView {
+            overview,
+            running,
+            away,
+        }
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {

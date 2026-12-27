@@ -6,9 +6,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use jiff::civil::Time;
 use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime};
 use protocol::{
-    Account, AccountDetails, AccountTool, Action, Administration, Author, Channel, Colleague,
-    ColleagueSpending, DaySpending, Delivery, Entry, Event, Folder, GeneralMessage, HistoryPage,
-    JournalPage, MAX_ACCOUNT_NAME, MAX_CAP, MAX_INSTRUCTIONS, Mission, MissionSpending,
+    Account, AccountDetails, AccountTool, Action, Administration, Author, AutoLeave, Budget,
+    BudgetAlert, Channel, Colleague, ColleagueSpending, CommandOutcome, Computer, DaySpending,
+    Delivery, Entry, Event, Folder, GeneralChannel, GeneralMessage, HistoryPage, JournalPage,
+    Leave, MAX_ACCOUNT_NAME, MAX_CAP, MAX_IDLE_DAYS, MAX_INSTRUCTIONS, Mission, MissionSpending,
     MissionStatus, Model, NewAccount, Note, Plugin, PluginSetting, PluginStatus, Price, Project,
     Promise, PromiseChange, Report, SettingKind, Setup, Spent, Sprint, State, Step, StepStatus,
     Text, ToolAccess, ToolChoice, Update,
@@ -20,6 +21,9 @@ use crate::{Api, Error, Updates, check_domain};
 
 /// How many days of spending are detailed.
 const DAYS: i32 = 30;
+
+/// After how many days without the human colleagues go on leave, unless told otherwise.
+const IDLE_DAYS: u32 = 5;
 
 const PAGE: usize = 50;
 const MAX_MESSAGE: usize = 4_000;
@@ -35,6 +39,14 @@ struct World {
     missions: Vec<Simulated>,
     general: Vec<GeneralMessage>,
     general_read: Timestamp,
+    /// Whether everyone is on leave, as the human did nothing for long.
+    is_everyone_away: bool,
+    /// After how many days. The outer `None` is the default.
+    idle_days: Option<Option<u32>>,
+    /// `None` until it is chosen.
+    budget: Option<Budget>,
+    /// The forbidden commands. `None` for the default ones.
+    blocked: Option<Vec<String>>,
     /// The last ones, today being the last.
     days: Vec<Spent>,
     sites: BTreeSet<String>,
@@ -50,6 +62,7 @@ struct Member {
     name: String,
     instructions: String,
     round: Option<Time>,
+    leave: Option<Leave>,
     model: Option<String>,
     conversation: Simulated,
     read: Timestamp,
@@ -81,6 +94,7 @@ impl Member {
             name: self.name.clone(),
             instructions: self.instructions.clone(),
             round: self.round,
+            leave: self.leave,
             model: self.model.clone(),
             unread: self.unread(),
             conversation: self.conversation.mission.clone(),
@@ -303,6 +317,14 @@ impl Demo {
         Self(Mutex::new(world))
     }
 
+    /// Behaves as if the human had done nothing for long: all colleagues go on leave.
+    pub fn forget_human(&self) {
+        let mut world = self.world();
+        world.is_everyone_away = true;
+        world.update_leaves();
+        world.publish(Update::Everything);
+    }
+
     /// Tells that files or projects changed, if they did.
     fn tell<T>(&self, change: Result<T, Error>) -> Result<T, Error> {
         if change.is_ok() {
@@ -332,6 +354,7 @@ impl World {
             name: name.into(),
             instructions: instructions.into(),
             round: None,
+            leave: None,
             model: None,
             conversation,
             read: Timestamp::UNIX_EPOCH,
@@ -355,7 +378,8 @@ impl World {
         let is_for_all = !self.members.iter().any(is_named);
         let mut recipients = Vec::new();
         for member in &mut self.members {
-            if member.conversation.mission.status != MissionStatus::Active
+            if member.leave.is_some()
+                || member.conversation.mission.status != MissionStatus::Active
                 || !(is_for_all || is_named(member))
             {
                 continue;
@@ -384,6 +408,38 @@ impl World {
         members
             .find(|member| member.id == id)
             .ok_or_else(|| refused("unknown_colleague", "this colleague does not exist"))
+    }
+
+    fn budget_alert(&self) -> Option<BudgetAlert> {
+        let budget = self.budget?;
+        let monthly = budget.monthly?;
+        let members = self.members.iter().map(|member| member.spent.cost);
+        let missions = self.missions.iter().map(|mission| mission.spent.cost);
+        let spent = members.chain(missions).sum::<u64>();
+        let share = u64::from(budget.alert.unwrap_or(100));
+        (spent * 100 >= monthly * share).then_some(BudgetAlert { spent, monthly })
+    }
+
+    /// Ends the leave of everyone, except those that the human sent there.
+    fn call_everyone_back(&mut self) {
+        self.is_everyone_away = false;
+        self.update_leaves();
+    }
+
+    /// Tells the missions whether their colleague is on leave.
+    fn update_leaves(&mut self) {
+        let everyone = self.is_everyone_away;
+        let mut away = Vec::new();
+        for member in &mut self.members {
+            let is_away = everyone || member.leave.is_some();
+            member.conversation.mission.away = is_away;
+            away.extend(is_away.then_some(member.id));
+        }
+        for simulated in &mut self.missions {
+            let colleague = simulated.mission.colleague_id;
+            let is_away = colleague.is_some_and(|id| away.contains(&id));
+            simulated.mission.away = is_away && !simulated.is_over();
+        }
     }
 
     fn accounts_of(&self, plugin: &str) -> Vec<Account> {
@@ -441,6 +497,7 @@ impl Simulated {
                 status: MissionStatus::Draft,
                 state: State::Inactive,
                 running: true,
+                away: false,
                 journal_len: 0,
                 sprint: None,
                 promises: Vec::new(),
@@ -461,7 +518,8 @@ impl Simulated {
             text: text.into(),
             channel,
         });
-        if self.mission.status != MissionStatus::Active
+        if self.mission.away
+            || self.mission.status != MissionStatus::Active
             || matches!(
                 self.mission.state,
                 State::AwaitingApproval { .. } | State::Unassigned
@@ -916,6 +974,20 @@ impl Api for Demo {
         Ok(colleague)
     }
 
+    fn set_leave(&self, id: Uuid, leave: Option<Leave>) -> Result<Colleague, Error> {
+        let mut world = self.world();
+        world.member(id)?;
+        let today = ZonedDateTime::now().date();
+        if leave.is_some_and(|leave| leave.back.is_some_and(|back| back <= today)) {
+            return Err(refused("invalid_leave", "it would already be back"));
+        }
+        world.member(id)?.leave = leave;
+        world.update_leaves();
+        let colleague = world.member(id)?.describe();
+        world.publish(Update::Everything);
+        Ok(colleague)
+    }
+
     fn delete_colleague(&self, id: Uuid) -> Result<(), Error> {
         let mut world = self.world();
         world.member(id)?;
@@ -965,7 +1037,9 @@ impl Api for Demo {
         check_model(model)?;
         let simulated = world.add(colleague, objective);
         simulated.mission.model = model.map(str::to_owned);
-        let mission = simulated.mission.clone();
+        let id = simulated.mission.id;
+        world.update_leaves();
+        let mission = world.find(id)?.mission.clone();
         world.publish(Update::Everything);
         Ok(mission)
     }
@@ -984,7 +1058,8 @@ impl Api for Demo {
             return Err(refused("mission_over", "the mission is over"));
         }
         simulated.assign(colleague);
-        let mission = simulated.mission.clone();
+        world.update_leaves();
+        let mission = world.find(id)?.mission.clone();
         world.publish(Update::Mission { id });
         Ok(mission)
     }
@@ -1010,11 +1085,15 @@ impl Api for Demo {
         Ok(world.general[start..].to_vec())
     }
 
-    fn general_unread(&self) -> Result<usize, Error> {
+    fn general_channel(&self) -> Result<GeneralChannel, Error> {
         let world = self.world();
         let is_unread =
             |message: &&GeneralMessage| message.author.is_some() && message.at > world.general_read;
-        Ok(world.general.iter().filter(is_unread).count())
+        Ok(GeneralChannel {
+            unread: world.general.iter().filter(is_unread).count(),
+            away: world.is_everyone_away,
+            budget: world.budget_alert(),
+        })
     }
 
     fn mark_general_read(&self, until: Timestamp) -> Result<(), Error> {
@@ -1036,6 +1115,7 @@ impl Api for Demo {
     fn announce(&self, text: &str) -> Result<Delivery, Error> {
         check_message(text)?;
         let mut world = self.world();
+        world.call_everyone_back();
         let delivery = world.announce(text);
         world.publish(Update::Everything);
         Ok(delivery)
@@ -1089,6 +1169,9 @@ impl Api for Demo {
         Ok(Administration {
             version: env!("CARGO_PKG_VERSION").into(),
             sites: world.sites.iter().cloned().collect(),
+            auto_leave: Some(AutoLeave {
+                days: world.idle_days.unwrap_or(Some(IDLE_DAYS)),
+            }),
             plugins: vec![
                 telegram(world.accounts_of("telegram")),
                 calendar(world.accounts_of("google-calendar")),
@@ -1106,11 +1189,69 @@ impl Api for Demo {
                 }),
                 web_sites: vec!["rust-lang.org".into(), "lemonde.fr".into()],
             },
+            blocked_commands: Some(world.blocked.clone().unwrap_or_else(|| {
+                let commands = protocol::BLOCKED_COMMANDS.iter();
+                commands.map(|&command| command.to_owned()).collect()
+            })),
+            budget: Some(world.budget.unwrap_or(Budget {
+                monthly: None,
+                alert: Some(80),
+            })),
             month,
             days,
             colleagues,
             missions,
         })
+    }
+
+    fn set_auto_leave(&self, days: Option<u32>) -> Result<(), Error> {
+        if days.is_some_and(|days| !(1..=MAX_IDLE_DAYS).contains(&days)) {
+            return Err(refused("invalid_idle_days", "invalid number of days"));
+        }
+        let mut world = self.world();
+        world.idle_days = Some(days);
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
+    fn set_budget(&self, budget: Budget) -> Result<(), Error> {
+        if budget.alert.is_some_and(|alert| !(1..=99).contains(&alert)) {
+            return Err(refused("invalid_budget", "invalid percentage"));
+        }
+        let mut world = self.world();
+        world.budget = Some(Budget {
+            monthly: budget.monthly.map(|monthly| monthly.min(MAX_CAP)),
+            ..budget
+        });
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
+    fn block_commands(&self, commands: &[String]) -> Result<(), Error> {
+        let Some(commands) = protocol::blocked_commands(commands) else {
+            return Err(refused("invalid_blocked_commands", "invalid command"));
+        };
+        let mut world = self.world();
+        world.blocked = Some(commands);
+        world.publish(Update::Everything);
+        Ok(())
+    }
+
+    /// Nothing is ever run in the demo.
+    fn offer_computer(&self, _: Uuid, _: &Computer) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn withdraw_computer(&self, _: Uuid) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn claim_command(&self, _: Uuid, _: &str) -> Result<Option<Uuid>, Error> {
+        Ok(None)
+    }
+
+    fn finish_command(&self, _: Uuid, _: &CommandOutcome) -> Result<(), Error> {
+        Err(refused("unknown_command", "nobody waits for this command"))
     }
 
     fn set_cap(&self, colleague: Uuid, monthly: Option<u64>) -> Result<(), Error> {
@@ -1259,6 +1400,21 @@ impl Api for Demo {
 
     fn act(&self, id: Uuid, action: &Action) -> Result<Mission, Error> {
         let mut world = self.world();
+        world.find(id)?;
+        // What lets agents work, unlike what stops them.
+        let is_call = matches!(
+            action,
+            Action::Say { .. }
+                | Action::Answer { .. }
+                | Action::Approve { .. }
+                | Action::Deny { .. }
+                | Action::Activate
+                | Action::Resume
+        );
+        if is_call && world.is_everyone_away {
+            world.call_everyone_back();
+            world.publish(Update::Everything);
+        }
         let simulated = world.find(id)?;
         let before = simulated.mission.clone();
         simulated.act(action.clone())?;

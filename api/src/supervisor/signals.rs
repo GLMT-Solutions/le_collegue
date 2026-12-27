@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use engine::{BoxError, News, SignalInfo, Watch};
 use jiff::ZonedDateTime;
@@ -17,7 +17,7 @@ use super::{Supervisor, lock};
 
 /// Under which name the positions of the server's own watches are kept, among those of
 /// plugins.
-const OWNER: &str = "server";
+pub(super) const OWNER: &str = "server";
 /// After failures, how many times longer than usual the pause can be: servers may block
 /// those who insist.
 const MAX_SLOWDOWN: u32 = 64;
@@ -105,8 +105,15 @@ impl Supervisor {
                 match supervisor.upgrade() {
                     Some(supervisor) => {
                         // Sources may take long to answer.
-                        supervisor.start_rounds(&ZonedDateTime::now());
-                        supervisor.look(pause, &mut failing);
+                        let now = ZonedDateTime::now();
+                        supervisor.end_leaves(&now);
+                        supervisor.leave_if_idle(SystemTime::now());
+                        supervisor.watch_budget(SystemTime::now());
+                        // What happens meanwhile is found once they are back.
+                        if !supervisor.is_everyone_away() {
+                            supervisor.start_rounds(&now);
+                            supervisor.look(pause, &mut failing);
+                        }
                     }
                     None => return,
                 }

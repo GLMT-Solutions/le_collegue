@@ -25,15 +25,15 @@ use gpui_kit_assets::IconName;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
-use protocol::{Action, Entry, Event, Mission, MissionStatus, State};
+use protocol::{Action, Entry, Event, Leave, Mission, MissionStatus, State};
 use uuid::Uuid;
 
 use crate::colleague_form::ColleagueForm;
 use crate::components::{
     Arrival, Author, Content, Message, Pace, Reference, Typing, Usual, appear, avatar, avatar_size,
-    confirm, entrance, error_alert, file_icon, message, model_menu, presence, promises, raw_text,
-    replying, request_fields, sprint as sprint_steps, suggestions, toast, toast_error,
-    toast_warning, top_bar,
+    command_notice, confirm, entrance, error_alert, file_icon, is_command, message, model_menu,
+    presence, promises, raw_text, replying, request_fields, sprint as sprint_steps, suggestions,
+    toast, toast_error, toast_warning, top_bar,
 };
 use crate::i18n::tr;
 use crate::memory_dialog::MemoryDialog;
@@ -42,7 +42,7 @@ use crate::state::{
     Attached, Line, Live, Missions, Notice, Place, Projects, Thread, Unsent, attach,
     image_extension, is_waiting, name_of,
 };
-use crate::{labels, site, theme as colors};
+use crate::{computer, labels, site, theme as colors};
 
 /// Widest that messages are, to be read without moving the head.
 const WIDTH: Pixels = px(820.0);
@@ -553,6 +553,10 @@ impl ChannelScreen {
         (!files.is_empty()).then(|| h_flex().flex_wrap().gap_2().px_1().pt_1().children(files))
     }
 
+    fn leave_of(&self, colleague: Uuid, cx: &App) -> Option<Leave> {
+        self.missions.read(cx).colleague(colleague)?.leave
+    }
+
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let thread = self.thread.read(cx);
         let place = thread.place();
@@ -564,6 +568,11 @@ impl ChannelScreen {
             (Place::General, _) => Some(tr!("general-help")),
             (_, Some(mission)) if mission.status == MissionStatus::Paused => {
                 Some(labels::status(mission.status))
+            }
+            (Place::Private { colleague, .. }, mission)
+                if !mission.is_some_and(is_waiting) && self.leave_of(colleague, cx).is_some() =>
+            {
+                self.leave_of(colleague, cx).map(labels::leave)
             }
             (_, mission) => match busy {
                 // It needs the human first.
@@ -995,6 +1004,7 @@ impl ChannelScreen {
                         .update(cx, |thread, cx| thread.trust(site, request, cx));
                 }))
         });
+        let is_refused = computer::is_refused(skill, cx);
         let approve = Action::Approve { request };
         let deny = Action::Deny {
             request,
@@ -1031,15 +1041,21 @@ impl ChannelScreen {
                 .child(
                     div()
                         .id(("input", request))
-                        .max_h(px(220.0))
+                        // A command must be read whole.
+                        .when(!is_command(mission), |it| it.max_h(px(220.0)))
                         .overflow_y_scroll()
                         .child(request_fields(fields, cx)),
                 )
+                .children(command_notice(mission, cx))
                 .child(
                     h_flex()
                         .flex_wrap()
                         .gap_2()
-                        .child(button("approve", tr!("approve"), approve).primary())
+                        .child(
+                            button("approve", tr!("approve"), approve)
+                                .primary()
+                                .when(is_refused, |button| button.disabled(true)),
+                        )
                         .children(trust)
                         .child(button("deny", tr!("deny"), deny).ghost()),
                 ),
@@ -1232,7 +1248,26 @@ impl Render for ChannelScreen {
         let is_paused = thread
             .mission()
             .is_some_and(|mission| mission.status == MissionStatus::Paused);
-        let notice = is_paused.then(|| tr!("conversation-paused"));
+        let missions = self.missions.read(cx);
+        let is_away = match thread.place() {
+            Place::General => false,
+            Place::Private { colleague, .. } => self.leave_of(colleague, cx).is_some(),
+        };
+        let notice = match (is_paused, is_away) {
+            (true, _) => Some(tr!("conversation-paused")),
+            (_, true) => {
+                let name = channel_name(thread.place(), &self.missions, cx);
+                Some(tr!("conversation-away", name = name))
+            }
+            // A message is enough to call them back.
+            _ => missions.is_everyone_away().then(|| tr!("everyone-away")),
+        };
+        let notice = notice.map(|text| notice_line(text, is_away || !is_paused, cx));
+        // Near the limit, telling it once is enough.
+        let budget = missions
+            .budget_alert()
+            .filter(|alert| alert.is_reached() || thread.place() == Place::General)
+            .map(|alert| budget_line(labels::budget_alert(alert), cx));
         let promises = match (thread.place(), thread.mission()) {
             (Place::Private { .. }, Some(mission)) => promises(&mission.promises, cx),
             _ => None,
@@ -1269,7 +1304,8 @@ impl Render for ChannelScreen {
                     .gap_3()
                     .children(replying)
                     .children(thread.error().map(error_alert))
-                    .children(notice.map(|notice| muted(notice, cx)))
+                    .children(notice)
+                    .children(budget)
                     .children(
                         thread
                             .mission()
@@ -1382,6 +1418,42 @@ fn channel_name(place: Place, missions: &Entity<Missions>, cx: &App) -> String {
             labels::name(name)
         }
     }
+}
+
+/// Says why nobody replies for now.
+fn notice_line(text: String, is_leave: bool, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let icon = match is_leave {
+        true => Icon::default().path("icons/tree-palm.svg"),
+        false => Icon::new(IconName::Pause),
+    };
+    h_flex()
+        .debug_selector(|| "notice".into())
+        .px_4()
+        .py_2()
+        .gap_3()
+        .rounded(px(16.0))
+        .bg(theme.muted)
+        .text_sm()
+        .text_color(theme.muted_foreground)
+        .child(icon.small().flex_none())
+        .child(div().flex_1().min_w_0().child(text))
+}
+
+/// Says that the budget of the month is almost spent, or is spent.
+fn budget_line(text: String, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    h_flex()
+        .debug_selector(|| "budget-notice".into())
+        .px_4()
+        .py_2()
+        .gap_3()
+        .rounded(px(16.0))
+        .bg(theme.muted)
+        .text_sm()
+        .text_color(theme.warning)
+        .child(Icon::new(IconName::TriangleAlert).small().flex_none())
+        .child(div().flex_1().min_w_0().child(text))
 }
 
 fn muted(text: String, cx: &App) -> impl IntoElement + use<> {

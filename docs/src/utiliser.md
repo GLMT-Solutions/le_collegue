@@ -46,15 +46,34 @@ S'il vous promet quelque chose pour jeudi, il le note et s'y tient. Ses engageme
 
 Pour qu'il propose de lui-même, choisissez l'heure de son point du jour dans « Configurer ». Du lundi au vendredi, il regarde où en est le travail, et ne vous écrit que s'il a une idée utile.
 
+## Les mettre en congé
+
+Dans Administration, « Congés » met un collègue au repos jusqu'à une date, ou jusqu'à nouvel ordre. Il est alors « Absent du bureau » : plus de réponse, de mission ni de point du jour, donc plus aucune dépense. Ce que vous lui écrivez en privé l'attend, et il reprend là où il en était à son retour.
+
+Sans aucun signe de vous pendant 5 jours, tous vos collègues se mettent en congé, pour ne rien dépenser en votre absence. « Général » vous le signale, et un message les fait revenir, dans l'app ou sur Telegram. La durée se règle au même endroit.
+
 ## Choisir un modèle
 
 Chaque collègue a un modèle habituel, réglé dans « Configurer ». Pour un travail précis, prenez-en un autre à tout moment : sous le champ de message pour une conversation, ou sur la page d'une mission. Par exemple un modèle économique au quotidien, et un plus puissant pour réfléchir ou coder.
 
 Le changement vaut dès la prochaine étape, et pour ce travail seulement : les autres gardent le modèle habituel. L'app propose les modèles des fournisseurs dont la clé est [sur le serveur](installer.md#le-serveur), avec leur prix.
 
+## Exécuter des commandes sur votre ordinateur
+
+Un collègue peut vous proposer une commande à exécuter sur votre propre ordinateur, par exemple pour regarder l'espace disque ou lancer un script. C'est désactivé au départ : autorisez-le dans Administration › Réglages, sur chaque ordinateur concerné.
+
+- Chaque commande attend votre accord, et n'est exécutée que par l'app où vous l'approuvez. Elle n'est pas proposée sur Telegram.
+- Elle a tous vos droits, part de votre dossier personnel et s'arrête après 5 minutes. Le serveur n'accède pas à vos fichiers autrement.
+- Ce qu'elle affiche est envoyé au fournisseur du modèle : évitez ce qui montre des mots de passe.
+- « Commandes interdites » liste celles qui sont refusées d'office, comme `sudo` ou `rm`. C'est un garde-fou contre les erreurs, pas une protection totale : une commande peut être déguisée. Lisez toujours ce que vous approuvez, et refusez ce que vous ne comprenez pas.
+
 ## Maîtriser les dépenses
 
-Administration montre le coût estimé par jour, par collègue et par mission. Donnez un plafond mensuel à un collègue : une fois atteint, il vous prévient et s'arrête. Suivre une boîte mail très remplie coûte plus cher, car chaque mail le réveille.
+Administration montre le coût estimé par jour, par collègue et par mission. Donnez un plafond mensuel à un collègue : une fois atteint, il vous prévient et s'arrête.
+
+« Budget… » limite aussi ce que tous vos collègues dépensent ensemble chaque mois. Vous êtes prévenu une fois à 80 % du budget (un pourcentage que vous pouvez changer), dans l'app et sur Telegram, puis tout s'arrête quand il est atteint. Les dernières demandes en cours peuvent le dépasser un peu.
+
+Suivre une boîte mail très remplie coûte plus cher, car chaque mail le réveille.
 
 ## Ce qui sort de votre serveur
 

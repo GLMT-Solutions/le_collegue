@@ -67,6 +67,17 @@ fn unheard() -> Text {
     )
 }
 
+/// Told to those who wrote to a single colleague.
+fn on_leave(name: &str) -> Text {
+    Text::untranslated(format!(
+        "{name} is on leave, and will read your message once back."
+    ))
+    .with(
+        "fr",
+        format!("{name} est en congé et lira votre message à son retour."),
+    )
+}
+
 /// Told to them too.
 fn refused() -> Text {
     Text::untranslated("Message not delivered: it may be too long.")
@@ -733,6 +744,8 @@ impl Runner {
             if self.is_stopped() {
                 return Ok(());
             }
+            // Before looking for who can read it.
+            supervisor.call_everyone_back();
             let (text, thread) = match incoming {
                 Incoming::Message { text, thread } => (text, thread),
                 Incoming::Approved { id } => {
@@ -744,13 +757,16 @@ impl Runner {
                     continue;
                 }
             };
-            let is_heard = match &thread {
+            let heard = match &thread {
                 Some(thread) => self.hear_in_private(&supervisor, thread, &text),
-                None => self.hear_in_general(&supervisor, &text),
+                None => {
+                    let is_heard = self.hear_in_general(&supervisor, &text);
+                    is_heard.map(|is_heard| (!is_heard).then(unheard))
+                }
             };
-            let problem = match is_heard {
-                Ok(true) => continue,
-                Ok(false) => unheard(),
+            let problem = match heard {
+                Ok(None) => continue,
+                Ok(Some(problem)) => problem,
                 Err(SupervisorError::Engine(_)) => refused(),
                 Err(error) => return Err(error.into()),
             };
@@ -851,6 +867,9 @@ impl Runner {
             self.insist(|| messenger.settle(&self.host, &known.message, outcome));
             self.keep(asked);
         }
+        // Commands are only run by the app in which they are approved.
+        let is_here = |skill: &str| skill != protocol::RUN_ON_COMPUTER;
+        let pending = pending.filter(|it| is_here(&it.skill));
         let Some(pending) = pending.filter(|_| !asked.contains_key(&mission)) else {
             return;
         };
@@ -924,25 +943,25 @@ impl Runner {
     }
 
     /// Writes to a colleague in private, and follows the conversation from there.
-    /// Returns whether it was heard.
+    /// Returns why it is not read now, if so.
     fn hear_in_private(
         &self,
         supervisor: &Supervisor,
         thread: &str,
         text: &str,
-    ) -> Result<bool, SupervisorError> {
+    ) -> Result<Option<Text>, SupervisorError> {
         let Some((colleague, text)) = reply(thread, text) else {
-            return Ok(false);
+            return Ok(Some(unheard()));
         };
         engine::check_message(&text)?;
         let view = match supervisor.colleague(colleague) {
             Ok(view) => view,
-            Err(SupervisorError::UnknownColleague(_)) => return Ok(false),
+            Err(SupervisorError::UnknownColleague(_)) => return Ok(Some(unheard())),
             Err(error) => return Err(error),
         };
         let overview = &view.conversation.overview;
         if overview.mission.status() != MissionStatus::Active || !view.conversation.running {
-            return Ok(false);
+            return Ok(Some(unheard()));
         }
 
         // Before writing: the answer may come at once.
@@ -953,11 +972,13 @@ impl Runner {
             channel: Channel::Private,
         };
         match supervisor.act(id, say) {
-            Ok(_) => Ok(true),
+            Ok(said) => Ok(said.away.then(|| on_leave(view.colleague.name()))),
             Err(error) => {
                 lock(&self.followed).remove(&id);
                 match error {
-                    SupervisorError::AgentStopped | SupervisorError::MissionOver(_) => Ok(false),
+                    SupervisorError::AgentStopped | SupervisorError::MissionOver(_) => {
+                        Ok(Some(unheard()))
+                    }
                     error => Err(error),
                 }
             }
@@ -1082,7 +1103,7 @@ impl Runner {
         concerned.into_iter().any(|id| {
             supervisor
                 .mission(id)
-                .is_ok_and(|view| view.running && view.overview.state == State::Ready)
+                .is_ok_and(|view| view.running && !view.away && view.overview.state == State::Ready)
         })
     }
 
@@ -1310,16 +1331,34 @@ impl Supervisor {
         }))
     }
 
-    /// Sends a message of a colleague with all the plugins that are ready.
-    fn notify(&self, colleague: Uuid, text: &str) -> Result<String, BoxError> {
-        let author = self.find_colleague(colleague)?;
-        // Not locked while sending.
-        let ready: Vec<_> = lock(&self.plugins.running)
+    /// The plugins that can write to the human now.
+    fn ready_messengers(&self) -> Vec<Arc<Runner>> {
+        lock(&self.plugins.running)
             .values()
             .filter(|runner| runner.plugin.messenger().is_some())
             .filter(|runner| matches!(*lock(&runner.status), PluginStatus::On { .. }))
             .cloned()
-            .collect();
+            .collect()
+    }
+
+    /// Tells something to the human, in the name of nobody, with all the plugins that are
+    /// ready.
+    pub(super) fn tell(&self, text: &Text) {
+        // Not locked while sending.
+        for runner in self.ready_messengers() {
+            let Some(messenger) = runner.plugin.messenger() else {
+                continue;
+            };
+            if let Err(error) = messenger.tell(&runner.host, text, None) {
+                tracing::warn!(%error, "can't tell something to the human");
+            }
+        }
+    }
+
+    /// Sends a message of a colleague with all the plugins that are ready.
+    fn notify(&self, colleague: Uuid, text: &str) -> Result<String, BoxError> {
+        let author = self.find_colleague(colleague)?;
+        let ready = self.ready_messengers();
         if ready.is_empty() {
             return Err(
                 "nothing is linked, or it does not work for now: the human can see to it \
@@ -1556,6 +1595,11 @@ impl Host for PluginHost {
     fn post(&self, url: &str, body: &Value) -> Result<Answer, Problem> {
         self.network
             .ask(&self.manifest, &self.settings, url, Some(Body::Json(body)))
+    }
+
+    fn patch(&self, url: &str, body: &Value) -> Result<Answer, Problem> {
+        self.network
+            .ask(&self.manifest, &self.settings, url, Some(Body::Patch(body)))
     }
 
     fn exchange(&self, request: &Request<'_>) -> Result<Reply, Problem> {

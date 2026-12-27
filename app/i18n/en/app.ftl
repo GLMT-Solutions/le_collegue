@@ -129,6 +129,10 @@ error-refused = { $code ->
     [unknown_plugin] This connector does not exist on the server.
     [invalid_account] This name is already used, or too long.
     [invalid_settings] Incomplete or invalid configuration.
+    [invalid_blocked_commands] Write one command per line, 200 at most. A star is only possible at the end.
+    [invalid_budget] Choose a percentage between 1 and 99.
+    [invalid_idle_days] Choose between 1 and 365 days.
+    [invalid_leave] They cannot be back before tomorrow.
     [unknown_price] The price of the model is unknown: no limit can apply.
     [unknown_model] The server no longer offers this model.
     [agent_stopped] This colleague stopped after an error. See the server logs.
@@ -210,6 +214,10 @@ approval = { $skill ->
     [add_event] { $name } asks to add this event to your calendar:
     [create_issue] { $name } asks to create this issue on GitHub:
     [comment_issue] { $name } asks to post this comment on GitHub:
+    [close_issue] { $name } asks to close this issue on GitHub:
+    [reopen_issue] { $name } asks to reopen this issue on GitHub:
+    [label_issue] { $name } asks to change the labels of this issue on GitHub:
+    [run_on_computer] { $name } asks to run this command on this computer:
    *[other] { $name } asks to use { $skill } with this data:
 }
 approval-field = { $field ->
@@ -229,8 +237,20 @@ approval-field = { $field ->
     [content] Content
     [address] Address
     [start] From character
+    [issue] Issue
+    [reason] Reason
+    [duplicate_of] Duplicate of issue
+    [labels_added] Labels added
+    [labels_removed] Labels removed
+    [command] Command
    *[other] { $field }
 }
+approval-reason = { $reason ->
+    [completed] Completed
+   *[not_planned] Not planned
+}
+command-notice = It runs with all your rights. The model reads what it prints.
+command-refused = To approve this command, first allow this computer in Administration › Settings.
 approval-field-empty = (empty)
 approval-account = Account “{ $account }”. { $text }
 approval-change-mission = { $name } suggests a new objective for "{ $mission }":
@@ -307,6 +327,10 @@ status = { $status ->
     [completed] Completed
    *[cancelled] Stopped
 }
+away = Away from office
+away-until = Away from office, back on { $day }
+everyone-away = Your colleagues are on leave. Send a message to call them back.
+conversation-away = { $name } is on leave, and will read your messages once back.
 state-stopped = Stopped by an error, see the server logs
 notification-general = { $name } in General
 state-thinking = Thinking…
@@ -333,6 +357,7 @@ skill = { $name ->
     [read_mail] Read an email
     [send_mail] Send an email
     [notify_human] Send a notification
+    [run_on_computer] Run a command on your computer
     [run_script] Run a calculation
     [read_web_page] Read a web page
     [read_trusted_page] Read a web page
@@ -356,6 +381,9 @@ skill = { $name ->
     [read_repository] Read a file on GitHub
     [create_issue] Create an issue on GitHub
     [comment_issue] Comment on GitHub
+    [close_issue] Close an issue on GitHub
+    [reopen_issue] Reopen an issue on GitHub
+    [label_issue] Change the labels of an issue
    *[other] { $name }
 }
 with-account = { $text } ({ $account })
@@ -428,6 +456,7 @@ report-budget = Spending limit reached: stopped until { $time }. You can change 
 ## Administration
 
 tab-spending = Spending
+tab-leaves = Leave
 tab-connectors = Connectors
 tab-sites = Sites
 tab-settings = Settings
@@ -446,6 +475,19 @@ requests = { $count ->
    *[other] { $count } requests to the model
 }
 unknown-price = The price of the model is unknown for some requests: the total is incomplete. Set LLM_INPUT_PRICE and LLM_OUTPUT_PRICE on the server.
+
+budget-title = Monthly budget
+budget-ask = Budget…
+budget-none = No budget
+budget-help = For all colleagues together. Once the budget is reached, they all stop until the next month. Leave empty for no limit.
+budget-alert-label = Alert, as a percentage of the budget
+budget-alert-none = No alert
+budget-alert-help = You are told once a month, in the app and on Telegram if it is linked.
+budget-alert-invalid = Choose a percentage between 1 and 99.
+budget-saved = Budget saved.
+budget-removed = Budget removed.
+budget-near = The budget of the month is almost spent: { $spent } of { $monthly }.
+budget-reached = The budget of the month is spent: { $spent } of { $monthly }. Your colleagues stop until next month, or until you raise it in Administration.
 
 cap-ask = Limit…
 cap-title = Limit for { $name }
@@ -485,6 +527,25 @@ tools-used = { $count ->
 }
 tools-saved = Tools changed.
 tool-free = Without asking for your approval
+
+leaves = Leave
+leaves-help = A colleague on leave does nothing: no reply, no mission, no daily review. Once back, they pick up where they left off.
+leaves-nobody = No colleagues
+auto-leave = Automatic leave
+auto-leave-days = { $days ->
+    [one] After { $days } day without you
+   *[other] After { $days } days without you
+}
+auto-leave-never = Never
+auto-leave-help = If you neither open the app nor write anything for that long, all your colleagues go on leave. A message is enough to call them back, except those you sent on leave.
+auto-leave-saved = Automatic leave saved.
+present = At work
+leave-start = Send on leave
+leave-end = Call back
+leave-endless = Until further notice
+leave-until = Back on { $day }
+leave-started = { $name } is on leave.
+leave-ended = { $name } is back.
 
 sites = Sites always allowed
 sites-none = No sites
@@ -586,6 +647,7 @@ project-used = { $name ->
     [replace_own_file] File changed
     [send_mail] Email sent
     [read_mail] Email read
+    [run_on_computer] Command run on your computer
     [run_script] Calculation run
     [read_web_page] Web page read
     [read_trusted_page] Web page read
@@ -666,6 +728,21 @@ release-see = See this version
 release-ready = Download the new app to use it.
 release-server-first = Update your server first (it has the version { $server }), then the app.
 release-incompatible = It does not work with your current server ({ $server }): update it along with the app.
+computer = This computer
+computer-allow = Let my colleagues ask to run commands here
+computer-help = Each command waits for your approval in this app, while it is open. What it prints is sent to the provider of the model.
+computer-question = Allow commands on this computer?
+computer-warning = An approved command acts with all your rights: it can read, change or delete your files. Only approve what you understand.
+computer-confirm = Allow
+computer-unsaved = This choice will not be kept once the app is closed.
+blocked-ask = { $count ->
+    [0] Forbidden commands: none…
+   *[other] Forbidden commands ({ $count })…
+}
+blocked-title = Forbidden commands
+blocked-help = One per line, such as "sudo" or "git push". A star at the end stands for anything. They are refused without even being shown to you. This guards against mistakes: a command can be disguised, so always read what you approve.
+blocked-saved = Forbidden commands saved.
+
 releases = New versions
 releases-look = Tell me when there is a new version
 releases-help = The app asks GitHub once a day, without sending anything about you nor your server.

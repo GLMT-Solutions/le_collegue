@@ -12,7 +12,7 @@ use engine::{
     BoxError, Brain, Channel, Context, Decision, EngineError, Entry, Event, Mission, MissionError,
     MissionStatus, News, Report, Skill, State, Watch, project::Action as ProjectAction,
 };
-use protocol::{Cap, Model, PluginStatus, Text, Update};
+use protocol::{Cap, Leave, Model, PluginStatus, Text, Update};
 use skills::files::Workspace;
 use store::Expense;
 use uuid::Uuid;
@@ -1143,7 +1143,20 @@ fn models_are_chosen_at_any_time() {
         supervisor.set_cap(bob, Cap { monthly }).map(drop)
     ));
     assert!(is_unpriced(supervisor.assign(mission, Some(ada)).map(drop)));
+    supervisor.set_cap(ada, Cap { monthly: None }).unwrap();
+    let budget = |monthly| {
+        let alert = None;
+        supervisor.set_budget(protocol::Budget { monthly, alert })
+    };
+    assert!(is_unpriced(budget(monthly).map(drop)));
     supervisor.set_mission_model(mission, None).unwrap();
+    budget(monthly).unwrap();
+    assert!(is_unpriced(
+        supervisor.set_model(bob, Some("unpriced")).map(drop)
+    ));
+    let refused = supervisor.create_colleague("Eve", "", Some("unpriced"));
+    assert!(is_unpriced(refused.map(drop)));
+    budget(None).unwrap();
 
     // Choices are kept, and ignored while they are not available.
     assert!(supervisor.stop(Duration::from_secs(5)));
@@ -1154,6 +1167,114 @@ fn models_are_chosen_at_any_time() {
     assert!(supervisor.stop(Duration::from_secs(5)));
     drop(supervisor);
     uses(&start(&["a", "unpriced"]), talk, "a");
+}
+
+#[test]
+fn colleagues_do_nothing_while_on_leave() {
+    let database = Database::new();
+    let supervisor = database.start(sleep);
+    let id = activate(&supervisor);
+    wait_for(&supervisor, id, is_sleeping);
+    let ada = supervisor.colleagues().unwrap()[0].clone();
+    let (colleague, talk) = (ada.colleague.id(), ada.conversation.overview.mission.id());
+    let requests = |supervisor: &Supervisor| supervisor.administration().unwrap().month.requests;
+    let say = |supervisor: &Supervisor, id| {
+        let say = Action::Say {
+            text: "Any news?".into(),
+            channel: Channel::Private,
+        };
+        supervisor.act(id, say).unwrap()
+    };
+    let today = jiff::ZonedDateTime::now().date();
+    let too_soon = Leave { back: Some(today) };
+    let refused = supervisor.set_leave(colleague, Some(too_soon));
+    assert!(matches!(refused, Err(SupervisorError::InvalidLeave)));
+
+    let before = requests(&supervisor);
+    let leave = Leave { back: None };
+    let view = supervisor.set_leave(colleague, Some(leave)).unwrap();
+    assert_eq!((view.leave, view.conversation.away), (Some(leave), true));
+    for id in [id, talk] {
+        let view = say(&supervisor, id);
+        assert!(view.away && view.overview.state == State::Ready);
+    }
+    let (_, heard) = supervisor.announce("Hello").unwrap();
+    assert!(heard.is_empty());
+    // A new mission waits too.
+    let new = supervisor.create_mission(colleague, "Test", None).unwrap();
+    let new = new.overview.mission.id();
+    supervisor.act(new, Action::Submit).unwrap();
+    supervisor.act(new, Action::Activate).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(requests(&supervisor), before);
+
+    // Even after a restart, and until it is back.
+    assert!(supervisor.stop(Duration::from_secs(5)));
+    drop(supervisor);
+    let supervisor = database.start(sleep);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(requests(&supervisor), before);
+    // It can still be given up.
+    let cancelled = supervisor.act(new, Action::Cancel).unwrap();
+    assert!(!cancelled.away);
+
+    let view = supervisor.set_leave(colleague, None).unwrap();
+    assert_eq!((view.leave, view.conversation.away), (None, false));
+    for id in [id, talk] {
+        wait_for(&supervisor, id, is_sleeping);
+    }
+    assert_eq!(requests(&supervisor), before + 2);
+}
+
+#[test]
+fn colleagues_share_a_budget() {
+    let database = Database::new();
+    let supervisor = database.start(sleep);
+    let id = activate(&supervisor);
+    wait_for(&supervisor, id, is_sleeping);
+    let bob = supervisor.create_colleague("Bob", "", None).unwrap();
+    let bob = bob.conversation.overview.mission.id();
+    let say = |id| {
+        let say = Action::Say {
+            text: "Hi".into(),
+            channel: Channel::Private,
+        };
+        supervisor.act(id, say).unwrap();
+    };
+    let requests = || supervisor.administration().unwrap().month.requests;
+    let is_reached = || {
+        let alert = supervisor.budget_alert().unwrap();
+        alert.map(protocol::BudgetAlert::is_reached)
+    };
+    let limit = |monthly, alert| {
+        supervisor
+            .set_budget(protocol::Budget { monthly, alert })
+            .unwrap()
+    };
+    assert_eq!((requests(), is_reached()), (1, None));
+    limit(Some(2 * COST), Some(60));
+    assert_eq!(is_reached(), None);
+    limit(Some(2 * COST), Some(50));
+    assert_eq!(is_reached(), Some(false));
+
+    // What one spends is no longer there for the other.
+    say(bob);
+    eventually(|| (is_reached() == Some(true)).then_some(()));
+    wait_for(&supervisor, bob, is_sleeping);
+    say(id);
+    eventually(|| {
+        let journal = supervisor.journal(id, 0, 100).unwrap();
+        let mut events = journal.into_iter().map(|entry| entry.event);
+        events
+            .any(|event| matches!(event, Event::OutOfBudget { .. }))
+            .then_some(())
+    });
+    assert_eq!(requests(), 2);
+
+    // It goes on at once.
+    limit(None, None);
+    eventually(|| (requests() == 3).then_some(()));
+    assert_eq!(is_reached(), None);
 }
 
 #[test]
@@ -2378,9 +2499,11 @@ fn colleagues_see_what_others_already_answered() {
         if context.replies.len() < expected.unwrap() {
             return Decision::Wait;
         }
-        let seen: Vec<_> = (context.replies.iter())
+        let mut seen: Vec<_> = (context.replies.iter())
             .map(|reply| format!("{} ({})", reply.author, reply.text.len()))
             .collect();
+        // They may have started to think in another order.
+        seen.sort();
         Decision::Say {
             text: format!("after {}", seen.join(", ")),
             channel: Channel::General,
@@ -2410,7 +2533,8 @@ fn colleagues_see_what_others_already_answered() {
             let channel = Channel::Private;
             supervisor.act(*id, Action::Say { text, channel }).unwrap();
         }
-        let said = said(3);
+        let mut said = said(3);
+        said.sort();
         assert_eq!(said, ["after ", "after Ada (6)", "after Ada (6), Bob (13)"]);
     }
 }
@@ -2770,4 +2894,127 @@ fn colleagues_look_at_images_with_their_model() {
 
     supervisor.stop(Duration::from_secs(5));
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// Runs what it is told on the computer of the human, then says what came out.
+fn run_commands(context: &Context<'_>) -> Decision {
+    let last = context.journal.last().map(|entry| &entry.event);
+    let say = |text: String| Decision::Say {
+        text,
+        channel: Channel::Private,
+    };
+    let mut skills = context.skills.iter();
+    let skill = skills.find(|skill| skill.name == "run_on_computer");
+    let has_computer = !skill.unwrap().description.contains("No computer");
+    match last {
+        // Insists once told that there is none.
+        Some(Event::HumanSaid { text, .. }) if !has_computer && text != "whoami" => {
+            say(format!("no computer for {text}"))
+        }
+        Some(Event::HumanSaid { text, .. }) => Decision::UseSkill {
+            skill: "run_on_computer".into(),
+            input: text.clone(),
+        },
+        Some(Event::SkillSucceeded { output, .. }) => say(format!("ok: {output}")),
+        Some(Event::SkillFailed { error, .. }) => say(format!("failed: {error}")),
+        _ => Decision::SleepUntil(context.now + Duration::from_secs(3600)),
+    }
+}
+
+#[test]
+fn commands_are_run_by_the_app_that_approves_them() {
+    let database = Database::new();
+    let supervisor = database.start(run_commands);
+    let ada = supervisor.create_colleague("Ada", "", None).unwrap();
+    let talk = ada.conversation.overview.mission.id();
+    let ask = |text: &str| {
+        let say = Action::Say {
+            text: text.into(),
+            channel: Channel::Private,
+        };
+        supervisor.act(talk, say).unwrap();
+    };
+    let said = |start: &str| {
+        eventually(|| {
+            let journal = supervisor.journal(talk, 0, 1_000).unwrap();
+            let mut events = journal.into_iter().map(|entry| entry.event);
+            events.find_map(|event| match event {
+                Event::AgentSaid { text, .. } if text.starts_with(start) => Some(text),
+                _ => None,
+            })
+        })
+    };
+    let request = || eventually(|| supervisor.mission(talk).unwrap().pending_request());
+
+    // The human must first allow it on a computer.
+    ask("ls");
+    said("no computer for ls");
+    // Told how to allow it, without any request that nobody could approve.
+    ask("whoami");
+    assert!(said("failed: No computer").contains("Réglages"));
+    let computer = Uuid::new_v4();
+    let system = "macOS, zsh".into();
+    supervisor.offer_computer(computer, protocol::Computer { system });
+
+    // Nobody is even asked.
+    ask("sudo ls");
+    assert!(said("failed: \"sudo\"").contains("forbidden"));
+    ask("ls \u{202e}a");
+    said("failed: the command has characters");
+
+    ask("uname");
+    let asked = request();
+    // Not yet approved.
+    assert_eq!(supervisor.claim_command(talk, "uname"), None);
+    supervisor
+        .act(talk, Action::Approve { request: asked })
+        .unwrap();
+    let id = eventually(|| supervisor.claim_command(talk, "uname"));
+    // Only once, and only this command.
+    assert_eq!(supervisor.claim_command(talk, "uname"), None);
+    let outcome = |code, output: &str| protocol::CommandOutcome {
+        code,
+        output: output.into(),
+        is_cut: false,
+    };
+    supervisor
+        .finish_command(id, outcome(Some(0), "Darwin\n"))
+        .unwrap();
+    said("ok: Darwin");
+    let again = supervisor.finish_command(id, outcome(Some(0), "Linux"));
+    assert!(matches!(again, Err(SupervisorError::UnknownCommand)));
+
+    ask("false");
+    let asked = request();
+    // Forbidden meanwhile.
+    supervisor.block_commands(&["false".into()]).unwrap();
+    supervisor
+        .act(talk, Action::Approve { request: asked })
+        .unwrap();
+    said("failed: \"false\"");
+    supervisor.block_commands(&[]).unwrap();
+    ask("false");
+    let asked = request();
+    supervisor
+        .act(talk, Action::Approve { request: asked })
+        .unwrap();
+    assert_eq!(supervisor.claim_command(Uuid::new_v4(), "false"), None);
+    let id = eventually(|| supervisor.claim_command(talk, "false"));
+    supervisor.finish_command(id, outcome(Some(1), "")).unwrap();
+    said("failed: the command failed with the code 1");
+
+    supervisor.withdraw_computer(computer);
+    ask("date");
+    said("no computer for date");
+
+    // Waiting for a computer does not prevent the server from stopping.
+    let system = "macOS, zsh".into();
+    supervisor.offer_computer(computer, protocol::Computer { system });
+    ask("pwd");
+    let asked = request();
+    let act = std::sync::Arc::clone(&supervisor);
+    let approval = std::thread::spawn(move || act.act(talk, Action::Approve { request: asked }));
+    eventually(|| supervisor.claim_command(talk, "pwd"));
+    assert!(supervisor.stop(Duration::from_secs(5)));
+    let _ = approval.join().unwrap();
 }

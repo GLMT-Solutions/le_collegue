@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use client::{Api, Error};
 use gpui::{Context, Entity, Task};
-use protocol::{AccountDetails, Administration, NewAccount, Text, ToolChoice};
+use protocol::{AccountDetails, Administration, Budget, NewAccount, Text, ToolChoice};
 use uuid::Uuid;
 
 use super::{Live, ask};
@@ -129,6 +129,29 @@ impl Overview {
         cx: &mut Context<Self>,
     ) -> Task<Result<Text, Error>> {
         ask(&self.api, cx, move |api| api.test_plugin(&id, &values))
+    }
+
+    /// Chooses after how many days without the human all colleagues go on leave.
+    pub fn set_auto_leave(
+        &self,
+        days: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), Error>> {
+        self.change(cx, move |api| api.set_auto_leave(days))
+    }
+
+    /// Chooses the commands that can't be run on computers.
+    pub fn block_commands(
+        &self,
+        commands: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), Error>> {
+        self.change(cx, move |api| api.block_commands(&commands))
+    }
+
+    /// Changes what all colleagues can spend together each month.
+    pub fn set_budget(&self, budget: Budget, cx: &mut Context<Self>) -> Task<Result<(), Error>> {
+        self.change(cx, move |api| api.set_budget(budget))
     }
 
     /// Changes what a colleague can spend each month, in millionths of a dollar.

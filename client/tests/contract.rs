@@ -13,8 +13,9 @@ use plugins::{
     Approval, Host, Incoming, Manifest, Messenger, Outcome, Outgoing, Plugin, Problem, Telegram,
 };
 use protocol::{
-    AccountDetails, Action, Author, Channel, Event, MAX_ACCOUNT_NAME, MAX_FILE, MissionStatus,
-    NewAccount, PluginStatus, RESOURCES, State, Text, ToolAccess, ToolChoice, Update,
+    AccountDetails, Action, Author, Budget, Channel, CommandOutcome, Computer, Event, Leave,
+    MAX_ACCOUNT_NAME, MAX_FILE, MissionStatus, NewAccount, PluginStatus, RESOURCES, State, Text,
+    ToolAccess, ToolChoice, Update,
 };
 use server::Secret;
 use skills::files::Workspace;
@@ -438,12 +439,64 @@ fn check_caps(api: &dyn Api) {
     api.set_cap(ada, None).unwrap();
     assert_eq!(cap(), None);
     assert_eq!(code(api.set_cap(Uuid::nil(), None)), "unknown_colleague");
+
+    let budget = || api.administration().unwrap().budget.unwrap();
+    let alert = Some(80);
+    let monthly = None;
+    assert_eq!(budget(), Budget { monthly, alert });
+    let small = Budget {
+        monthly: Some(1_500_000),
+        alert: None,
+    };
+    api.set_budget(small).unwrap();
+    assert_eq!(budget(), small);
+    // Nothing is spent.
+    assert_eq!(api.general_channel().unwrap().budget, None);
+    for wrong in [0, 100] {
+        let alert = Some(wrong);
+        let refused = api.set_budget(Budget { monthly, alert });
+        assert_eq!(code(refused), "invalid_budget");
+    }
+    api.set_budget(Budget { monthly, alert }).unwrap();
 }
 
 #[test]
 fn caps_behave_the_same() {
     check_caps(&Demo::empty());
     with_api(|address| check_caps(&Http::new(address, TOKEN).unwrap()));
+}
+
+fn check_computers(api: &dyn Api) {
+    let blocked = || api.administration().unwrap().blocked_commands.unwrap();
+    assert_eq!(blocked(), protocol::BLOCKED_COMMANDS);
+    api.block_commands(&["Git  push".into(), "sudo".into(), "sudo".into()])
+        .unwrap();
+    assert_eq!(blocked(), ["git push", "sudo"]);
+    let refused = api.block_commands(&["*".into()]);
+    assert_eq!(code(refused), "invalid_blocked_commands");
+    api.block_commands(&[]).unwrap();
+    assert!(blocked().is_empty());
+
+    let (id, system) = (Uuid::new_v4(), "macOS, zsh".into());
+    api.offer_computer(id, &Computer { system }).unwrap();
+    // Nobody approved it.
+    assert_eq!(api.claim_command(Uuid::new_v4(), "ls").unwrap(), None);
+    let outcome = CommandOutcome {
+        code: Some(0),
+        output: String::new(),
+        is_cut: false,
+    };
+    let refused = api.finish_command(Uuid::new_v4(), &outcome);
+    assert_eq!(code(refused), "unknown_command");
+    for _ in 0..2 {
+        api.withdraw_computer(id).unwrap();
+    }
+}
+
+#[test]
+fn computers_behave_the_same() {
+    check_computers(&Demo::empty());
+    with_api(|address| check_computers(&Http::new(address, TOKEN).unwrap()));
 }
 
 fn check_sites(api: &dyn Api) {
@@ -715,6 +768,53 @@ fn check_tools(api: &dyn Api) {
 fn tools_are_chosen_the_same_way() {
     check_tools(&Demo::empty());
     with_api(|address| check_tools(&Http::new(address, TOKEN).unwrap()));
+}
+
+fn check_leaves(api: &dyn Api) {
+    let eve = api.create_colleague("Eve", "", None).unwrap();
+    let id = eve.id;
+    assert_eq!((eve.leave, eve.conversation.away), (None, false));
+    let mission = api.create_mission(id, "Test", None).unwrap();
+    assert!(!mission.away);
+    let today = jiff::ZonedDateTime::now().date();
+    let next_week = today.saturating_add(jiff::ToSpan::days(7));
+    for back in [Some(next_week), None] {
+        let leave = Some(Leave { back });
+        let away = api.set_leave(id, leave).unwrap();
+        assert_eq!((away.leave, away.conversation.away), (leave, true));
+        assert!(api.colleagues().unwrap().contains(&away));
+        assert!(api.mission(mission.id).unwrap().away);
+        // Named, but on leave.
+        assert!(api.announce("@Eve ?").unwrap().recipients.is_empty());
+        // It is kept.
+        let text = "Hello".into();
+        let said = api.act(away.conversation.id, &Action::Say { text });
+        assert_eq!(said.unwrap().journal_len, away.conversation.journal_len + 1);
+    }
+    let too_soon = Some(Leave { back: Some(today) });
+    assert_eq!(code(api.set_leave(id, too_soon)), "invalid_leave");
+    let back = api.set_leave(id, None).unwrap();
+    assert_eq!((back.leave, back.conversation.away), (None, false));
+    assert!(!api.mission(mission.id).unwrap().away);
+    let unknown = api.set_leave(Uuid::new_v4(), None);
+    assert_eq!(code(unknown), "unknown_colleague");
+
+    let days = || api.administration().unwrap().auto_leave.unwrap().days;
+    assert_eq!(days(), Some(5));
+    for chosen in [Some(12), None] {
+        api.set_auto_leave(chosen).unwrap();
+        assert_eq!(days(), chosen);
+    }
+    for wrong in [0, 366] {
+        assert_eq!(code(api.set_auto_leave(Some(wrong))), "invalid_idle_days");
+    }
+    assert!(!api.general_channel().unwrap().away);
+}
+
+#[test]
+fn leaves_behave_the_same() {
+    check_leaves(&Demo::empty());
+    with_api(|address| check_leaves(&Http::new(address, TOKEN).unwrap()));
 }
 
 /// Its agents always wait for a message, and never reply.

@@ -1,14 +1,14 @@
 //! How the data is said to the human. Texts themselves are in `i18n`.
 
 use crate::i18n::tr;
-use crate::state::{Change, FileError};
+use crate::state::{Change, FileError, is_waiting};
 use client::Error;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 use protocol::{
-    Action, Administration, Author, Entry, Event, Field, Mission, MissionStatus, Note,
-    PluginStatus, ProjectAction, PromiseChange, Report, Spent, Sprint, State,
+    Action, Administration, Author, BudgetAlert, Entry, Event, Field, Leave, Mission,
+    MissionStatus, Note, PluginStatus, ProjectAction, PromiseChange, Report, Spent, Sprint, State,
 };
 use uuid::Uuid;
 
@@ -32,6 +32,10 @@ pub fn state(mission: &Mission) -> Option<String> {
     );
     if !mission.running && !is_over {
         return Some(tr!("state-stopped"));
+    }
+    // Its requests can still be replied to.
+    if mission.away && !is_waiting(mission) {
+        return Some(tr!("away"));
     }
     match &mission.state {
         State::Ready => Some(match mission.sprint.as_ref().and_then(step) {
@@ -390,6 +394,15 @@ pub fn money(micros: u64) -> String {
     }
 }
 
+/// Says that the budget of the month is almost spent, or is spent.
+pub fn budget_alert(alert: BudgetAlert) -> String {
+    let (spent, monthly) = (money(alert.spent), money(alert.monthly));
+    match alert.is_reached() {
+        true => tr!("budget-reached", spent = spent, monthly = monthly),
+        false => tr!("budget-near", spent = spent, monthly = monthly),
+    }
+}
+
 /// Same as [`money`], as it is typed.
 pub fn amount(micros: u64) -> String {
     let cents = micros.saturating_add(5_000) / 10_000;
@@ -544,6 +557,14 @@ pub fn field(name: &str) -> String {
     tr!("approval-field", field = name)
 }
 
+/// The value of a part of a request: only the reasons to close an issue are translated.
+pub fn value(field: &Field) -> String {
+    match field.name {
+        "reason" => tr!("approval-reason", reason = field.value.replace(' ', "_")),
+        _ => field.value.clone(),
+    }
+}
+
 /// When something last changed, in a few characters.
 pub fn when(at: Timestamp) -> String {
     let (day, today) = (
@@ -649,6 +670,19 @@ pub fn round(time: Option<Time>) -> String {
     }
 }
 
+/// Says that a colleague is on leave.
+pub fn leave(leave: Leave) -> String {
+    match leave.back {
+        Some(back) => tr!("away-until", day = date(back)),
+        None => tr!("away"),
+    }
+}
+
+/// A day, inside a text.
+pub fn date(date: Date) -> String {
+    jiff::fmt::strtime::format(tr!("date-format"), date).unwrap_or_else(|_| date.to_string())
+}
+
 /// When a promise must be kept.
 pub fn due(at: Timestamp, now: Timestamp) -> String {
     match at <= now {
@@ -722,7 +756,7 @@ mod tests {
             let (title, fields) = approval(Some("Ada"), skill, input, find);
             let texts = fields.iter().map(|it| match it.name {
                 "" => format!("|{}", it.value),
-                name => format!("|{}={}", field(name), it.value),
+                name => format!("|{}={}", field(name), value(it)),
             });
             title + &texts.collect::<String>()
         };
@@ -750,6 +784,11 @@ mod tests {
         assert!(
             comment.ends_with("|Repository=a/b|Issue or pull request=34|Comment=Hi"),
             "{comment}"
+        );
+        let closed = ask("close_issue", "a/b\n34\nnot planned");
+        assert!(
+            closed.ends_with("this issue on GitHub:|Repository=a/b|Issue=34|Reason=Not planned"),
+            "{closed}"
         );
     }
 

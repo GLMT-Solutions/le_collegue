@@ -20,8 +20,9 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 use jiff::civil::Time;
 use protocol::{
-    AccountDetails, Action, Administration, Colleague, Delivery, Folder, GeneralMessage,
-    HistoryPage, JournalPage, Mission, Model, NewAccount, Note, Project, Text, ToolChoice, Update,
+    AccountDetails, Action, Administration, Budget, Colleague, CommandOutcome, Computer, Delivery,
+    Folder, GeneralChannel, GeneralMessage, HistoryPage, JournalPage, Leave, Mission, Model,
+    NewAccount, Note, Project, Text, ToolChoice, Update,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -105,6 +106,9 @@ pub trait Api: Send + Sync {
     /// `None` for never.
     fn set_round(&self, id: Uuid, at: Option<Time>) -> Result<Colleague, Error>;
 
+    /// Puts a colleague on leave, or ends its leave with `None`.
+    fn set_leave(&self, id: Uuid, leave: Option<Leave>) -> Result<Colleague, Error>;
+
     /// Deletes a colleague and its conversation. Its missions are kept, without
     /// any colleague.
     fn delete_colleague(&self, id: Uuid) -> Result<(), Error>;
@@ -135,8 +139,13 @@ pub trait Api: Send + Sync {
     /// The latest messages of the general channel, oldest first.
     fn general(&self) -> Result<Vec<GeneralMessage>, Error>;
 
+    /// What there is to know about the general channel, besides its messages.
+    fn general_channel(&self) -> Result<GeneralChannel, Error>;
+
     /// How many messages of the general channel are unread.
-    fn general_unread(&self) -> Result<usize, Error>;
+    fn general_unread(&self) -> Result<usize, Error> {
+        Ok(self.general_channel()?.unread)
+    }
 
     /// Remembers that the general channel is read until this time.
     fn mark_general_read(&self, until: Timestamp) -> Result<(), Error>;
@@ -149,6 +158,30 @@ pub trait Api: Send + Sync {
 
     /// How agents are set up and what they cost.
     fn administration(&self) -> Result<Administration, Error>;
+
+    /// Chooses after how many days without the human all colleagues go on leave. `None` for
+    /// never.
+    fn set_auto_leave(&self, days: Option<u32>) -> Result<(), Error>;
+
+    /// Changes what all colleagues can spend together each month, and when to alert the human.
+    fn set_budget(&self, budget: Budget) -> Result<(), Error>;
+
+    /// Chooses the commands that can't be run on the computers of the human.
+    fn block_commands(&self, commands: &[String]) -> Result<(), Error>;
+
+    /// Tells that colleagues can ask to run commands on this computer. To be repeated each
+    /// minute.
+    fn offer_computer(&self, id: Uuid, computer: &Computer) -> Result<(), Error>;
+
+    /// Tells that they no longer can.
+    fn withdraw_computer(&self, id: Uuid) -> Result<(), Error>;
+
+    /// Asks for a command that the human just approved here. `None` if no mission waits for
+    /// it, or not yet: it must then not be run.
+    fn claim_command(&self, mission: Uuid, command: &str) -> Result<Option<Uuid>, Error>;
+
+    /// Gives the result of such a command.
+    fn finish_command(&self, id: Uuid, outcome: &CommandOutcome) -> Result<(), Error>;
 
     /// Changes what a colleague can spend each month, in millionths of a dollar.
     /// `None` for no limit.

@@ -4,6 +4,7 @@
 //! These types are kept apart from those of the engine, which can so change
 //! without breaking clients.
 
+mod commands;
 mod fields;
 
 use std::collections::BTreeMap;
@@ -16,6 +17,10 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+pub use commands::{
+    BLOCKED_COMMANDS, MAX_BLOCKED, MAX_COMMAND, RUN_ON_COMPUTER, blocked, blocked_commands,
+    unreadable,
+};
 pub use fields::{Field, fields};
 
 /// An agent, to which one writes and gives missions.
@@ -36,6 +41,9 @@ pub struct Colleague {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "09:00:00"))]
     pub round: Option<Time>,
+    /// Null unless it is on leave.
+    #[serde(default)]
+    pub leave: Option<Leave>,
     /// The id of the [`Model`] that it usually relies on. Null for the one of the server.
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(example = "openai/gpt-6-luna"))]
@@ -151,6 +159,9 @@ pub struct Mission {
     /// Whether an agent is in charge of the mission. False once it is over, or
     /// if the agent stopped because of an error.
     pub running: bool,
+    /// Whether it waits because its colleague is on leave, whatever its state.
+    #[serde(default)]
+    pub away: bool,
     /// Number of entries in its journal.
     pub journal_len: usize,
     /// The sprint that is running. Null if there is none.
@@ -164,6 +175,34 @@ pub struct Mission {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(example = "anthropic/claude-sonnet-5-6"))]
     pub model: Option<String>,
+}
+
+/// A time during which a colleague decides nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Leave {
+    /// The day it is back, for the server: tomorrow at the earliest. Null to wait for the
+    /// human. It can't be left out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(
+        feature = "openapi",
+        schema(required, value_type = Option<String>, format = Date, example = "2027-01-04")
+    )]
+    pub back: Option<Date>,
+}
+
+/// The longest that [`AutoLeave`] can wait.
+pub const MAX_IDLE_DAYS: u32 = 365;
+
+/// When all colleagues go on leave by themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct AutoLeave {
+    /// After how many days without any action of the human, from 1 to 365. Null for never. It
+    /// can't be left out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(feature = "openapi", schema(required, example = 5))]
+    pub days: Option<u32>,
 }
 
 /// Something that a colleague will do for the human.
@@ -606,11 +645,18 @@ pub enum Channel {
 }
 
 /// The channel shared with all colleagues.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct GeneralChannel {
     /// How many messages of colleagues are unread.
     pub unread: usize,
+    /// Whether all colleagues are on leave because the human did nothing for long, see
+    /// [`AutoLeave`]. A message calls them back.
+    #[serde(default)]
+    pub away: bool,
+    /// Null unless the [`Budget`] of the month is almost spent, or is spent.
+    #[serde(default)]
+    pub budget: Option<BudgetAlert>,
 }
 
 /// What the human has read.
@@ -661,6 +707,15 @@ pub struct Administration {
     /// Sites that agents read without asking, in addition to those of the setup.
     #[serde(default)]
     pub sites: Vec<String>,
+    /// When all colleagues go on leave by themselves. Always there.
+    #[serde(default)]
+    pub auto_leave: Option<AutoLeave>,
+    /// The commands that can't be run on the computers of the human. Always there.
+    #[serde(default)]
+    pub blocked_commands: Option<Vec<String>>,
+    /// What all colleagues can spend together. Always there.
+    #[serde(default)]
+    pub budget: Option<Budget>,
     /// All plugins, including those that are not used.
     #[serde(default)]
     pub plugins: Vec<Plugin>,
@@ -950,6 +1005,90 @@ pub struct Cap {
     #[serde(deserialize_with = "Option::deserialize")]
     #[cfg_attr(feature = "openapi", schema(required, example = 5_000_000))]
     pub monthly: Option<u64>,
+}
+
+/// What all colleagues can spend together each month. Once this is reached, they do nothing
+/// until the next month: their last requests may exceed it a little.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Budget {
+    /// In millionths of a dollar. Null for no limit. It can't be left out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(feature = "openapi", schema(required, example = 20_000_000))]
+    pub monthly: Option<u64>,
+    /// From which percentage of it the human is alerted, from 1 to 99. Null to be alerted only
+    /// once it is spent. It can't be left out.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[cfg_attr(feature = "openapi", schema(required, example = 80))]
+    pub alert: Option<u8>,
+}
+
+/// Tells that a [`Budget`] is almost spent, or is spent if both amounts are the same or the
+/// first one is higher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct BudgetAlert {
+    /// Since the start of the month, in millionths of a dollar.
+    pub spent: u64,
+    /// See [`Budget`].
+    pub monthly: u64,
+}
+
+impl BudgetAlert {
+    /// Whether nothing is left.
+    pub fn is_reached(self) -> bool {
+        self.spent >= self.monthly
+    }
+}
+
+/// The commands that can't be run on the computers of the human, even if they approve them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct BlockedCommands {
+    /// At most 200 commands, such as `sudo`, or their first words, such as `git push`. A final
+    /// `*` stands for any end.
+    pub commands: Vec<String>,
+}
+
+/// A computer on which colleagues can ask to run commands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Computer {
+    /// Its system and its shell, for colleagues to write commands that work there.
+    #[cfg_attr(feature = "openapi", schema(example = "macOS, zsh"))]
+    pub system: String,
+}
+
+/// Asks for a command that the human just approved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct CommandClaim {
+    pub mission_id: Uuid,
+    /// Exactly the one that was approved.
+    pub command: String,
+}
+
+/// Replies to a [`CommandClaim`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ClaimedCommand {
+    /// Identifies it, to give its result. Null if it must not be run: it is not waited for, or
+    /// not yet.
+    pub id: Option<Uuid>,
+}
+
+/// What came out of a command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct CommandOutcome {
+    /// Zero if it worked. Null if it was stopped, or did not start.
+    #[serde(default)]
+    pub code: Option<i32>,
+    /// What it printed.
+    pub output: String,
+    /// Whether it printed more than that.
+    #[serde(default)]
+    pub is_cut: bool,
 }
 
 /// What several colleagues do together.

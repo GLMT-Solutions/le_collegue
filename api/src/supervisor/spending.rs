@@ -14,12 +14,13 @@ use uuid::Uuid;
 
 use super::worker::Order;
 use super::{Meter, Supervisor, SupervisorError, Update, lock};
+use super::{budget, computer};
 
 /// How many days are detailed, today included.
 const DAYS: i32 = 30;
 
 /// Money is stored in billionths of a dollar, and exchanged in millionths.
-const NANOS_PER_MICRO: u64 = 1_000;
+pub(super) const NANOS_PER_MICRO: u64 = 1_000;
 
 impl Supervisor {
     /// How agents are set up and what they cost.
@@ -33,9 +34,12 @@ impl Supervisor {
         let first_of_month = today.first_of_month();
         let first_day = today.saturating_sub((DAYS - 1).days());
 
+        let auto_leave = self.auto_leave()?;
         let store = self.store();
         let spending = store.spending(start(first_day.min(first_of_month)))?;
         let caps = store.caps()?;
+        let budget = budget::read(&store)?;
+        let blocked = computer::read(&store)?;
         let known = store.colleagues()?;
         let missions = store.missions()?;
         let sites = store.sites()?;
@@ -102,6 +106,9 @@ impl Supervisor {
             version: env!("CARGO_PKG_VERSION").into(),
             setup: self.factory.setup(),
             sites,
+            auto_leave: Some(auto_leave),
+            budget: Some(budget),
+            blocked_commands: Some(blocked),
             plugins: self.plugins.describe(&accounts),
             month: rounded(Some(month)),
             days: days
@@ -165,6 +172,9 @@ pub(super) fn budget(store: &Mutex<Store>, colleague: Uuid, now: SystemTime) -> 
     let first_of_month = date(now).first_of_month();
     let exceeded = || {
         let store = lock(store);
+        if budget::is_spent(&store, now)? {
+            return Ok(true);
+        }
         let Some(cap) = store.cap(colleague)? else {
             return Ok(false);
         };
@@ -181,11 +191,15 @@ pub(super) fn budget(store: &Mutex<Store>, colleague: Uuid, now: SystemTime) -> 
     }
 }
 
-fn date(time: SystemTime) -> Date {
+pub(super) fn date(time: SystemTime) -> Date {
     Timestamp::try_from(time)
         .unwrap_or(Timestamp::MAX)
         .to_zoned_datetime(TimeZone::system())
         .date()
+}
+
+pub(super) fn start_of_month(now: SystemTime) -> SystemTime {
+    start(date(now).first_of_month())
 }
 
 /// When a day starts.

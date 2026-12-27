@@ -353,6 +353,38 @@ async fn all_routes_need_the_token_unless_documented_otherwise() {
     assert_eq!(public, ["/health"]);
 }
 
+/// Apps refresh what they show by themselves: this must not look like a human.
+#[tokio::test]
+async fn only_what_the_human_does_is_an_activity() {
+    let database = Database::new();
+    let seen = ("server", "leave.seen");
+    let mut store = database.store();
+    let mut forget = || store.save_plugin_state(seen.0, seen.1, "0").unwrap();
+    forget();
+    let client = Client {
+        router: api::router(database.start(sleep), Secret::new(TOKEN, 1).unwrap(), None),
+        _database: database,
+    };
+    let is_seen = || {
+        let store = client._database.store();
+        store.plugin_state(seen.0, seen.1).unwrap().unwrap() != "0"
+    };
+    for path in ["/v1/colleagues", "/v1/general", "/health"] {
+        client.get(path).await;
+        assert!(!is_seen(), "{path}");
+    }
+    let mut intruder = request(Method::GET, "/v1/version", "");
+    intruder.headers_mut().remove(header::AUTHORIZATION);
+    client.send(intruder).await;
+    assert!(!is_seen());
+    let computer = format!("/v1/computers/{}", Uuid::new_v4());
+    let offer = request(Method::PUT, &computer, r#"{"system":"macOS"}"#);
+    assert_eq!(client.send(offer).await.0, StatusCode::NO_CONTENT);
+    assert!(!is_seen());
+    client.get("/v1/version").await;
+    assert!(is_seen());
+}
+
 #[tokio::test]
 async fn openapi_describes_all_routes() {
     let client = Client::new(sleep);
@@ -372,6 +404,8 @@ async fn openapi_describes_all_routes() {
         routes,
         [
             "delete /v1/colleagues/{id}",
+            "delete /v1/colleagues/{id}/leave",
+            "delete /v1/computers/{id}",
             "delete /v1/files",
             "delete /v1/plugins/{id}",
             "delete /v1/projects/{id}",
@@ -396,6 +430,7 @@ async fn openapi_describes_all_routes() {
             "get /v1/workspace",
             "post /v1/colleagues",
             "post /v1/colleagues/{id}/read",
+            "post /v1/computers/claims",
             "post /v1/files/move",
             "post /v1/general/messages",
             "post /v1/general/read",
@@ -404,10 +439,16 @@ async fn openapi_describes_all_routes() {
             "post /v1/plugins/{id}/accounts",
             "post /v1/plugins/{id}/test",
             "post /v1/projects",
+            "put /v1/administration/auto-leave",
+            "put /v1/administration/blocked-commands",
+            "put /v1/administration/budget",
             "put /v1/colleagues/{id}/cap",
             "put /v1/colleagues/{id}/instructions",
+            "put /v1/colleagues/{id}/leave",
             "put /v1/colleagues/{id}/model",
             "put /v1/colleagues/{id}/round",
+            "put /v1/computers/commands/{id}",
+            "put /v1/computers/{id}",
             "put /v1/files",
             "put /v1/missions/{id}/colleague",
             "put /v1/missions/{id}/model",
@@ -594,4 +635,72 @@ async fn projects_are_listed_read_by_pages_and_deleted() {
     );
     let (status, _) = client.get(&format!("{path}/history")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// Asks once to run a command on the computer of the human.
+fn run_a_command(context: &engine::Context<'_>) -> Decision {
+    match context.journal.last().map(|entry| &entry.event) {
+        Some(engine::Event::HumanSaid { .. }) => Decision::UseSkill {
+            skill: "run_on_computer".into(),
+            input: "uname -s".into(),
+        },
+        _ => sleep(context),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approved_command_is_run_by_the_client() {
+    let client = Client::new(run_a_command);
+    let put = async |path: &str, body: Value| {
+        client
+            .send(request(Method::PUT, path, &body.to_string()))
+            .await
+    };
+    let computer = format!("/v1/computers/{}", Uuid::new_v4());
+    let (status, _) = put(&computer, json!({ "system": "macOS, zsh" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, ada) = client
+        .post("/v1/colleagues", json!({ "name": "Ada" }))
+        .await;
+    let id = ada["conversation"]["id"].as_str().unwrap();
+    let path = format!("/v1/missions/{id}");
+    let actions = format!("{path}/actions");
+    client
+        .post(&actions, json!({ "type": "say", "text": "Which system?" }))
+        .await;
+    let wait = async |is_done: &dyn Fn(&Value) -> bool, method: Method, path: &str, body: &str| {
+        for _ in 0..500 {
+            let (_, answer) = client.send(request(method.clone(), path, body)).await;
+            if is_done(&answer) {
+                return answer;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("it never happened");
+    };
+    let is_asked = |mission: &Value| mission["state"]["type"] == "awaiting_approval";
+    let mission = wait(&is_asked, Method::GET, &path, "").await;
+
+    // The reply comes before the command is run.
+    let request = &mission["state"]["request"];
+    let approve = json!({ "type": "approve", "request": request });
+    let (status, mission) = client.post(&actions, approve).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(mission["state"]["type"], "ready");
+    let claim = json!({ "mission_id": id, "command": "uname -s" }).to_string();
+    let is_given = |claimed: &Value| claimed["id"].is_string();
+    let claimed = wait(&is_given, Method::POST, "/v1/computers/claims", &claim).await;
+    let command = format!("/v1/computers/commands/{}", claimed["id"].as_str().unwrap());
+    let outcome = json!({ "code": 0, "output": "Darwin\n" });
+    assert_eq!(
+        put(&command, outcome.clone()).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, error) = put(&command, outcome).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error["code"], "unknown_command");
+
+    let journal = format!("{path}/journal");
+    let is_told = |page: &Value| page.to_string().contains("\"output\":\"Darwin\"");
+    wait(&is_told, Method::GET, &journal, "").await;
 }

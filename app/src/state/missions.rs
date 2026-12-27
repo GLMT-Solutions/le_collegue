@@ -4,7 +4,7 @@ use client::{Api, Error};
 use gpui::{App, Context, Entity, Task};
 use jiff::Timestamp;
 use jiff::civil::Time;
-use protocol::{Action, Colleague, Mission, Model, Sprint};
+use protocol::{Action, BudgetAlert, Colleague, GeneralChannel, Leave, Mission, Model, Sprint};
 use uuid::Uuid;
 
 use super::{Change, Live, ask, is_over, is_waiting, is_working};
@@ -13,7 +13,7 @@ use super::{Change, Live, ask, is_over, is_waiting, is_working};
 pub struct Missions {
     api: Arc<dyn Api>,
     colleagues: Vec<Colleague>,
-    general_unread: usize,
+    general: GeneralChannel,
     /// Those that colleagues can rely on.
     models: Vec<Model>,
     /// `None` until they are known.
@@ -26,7 +26,7 @@ pub struct Missions {
     _refresh: Task<()>,
 }
 
-type Snapshot = (Vec<Colleague>, usize, Vec<Mission>, Vec<Model>);
+type Snapshot = (Vec<Colleague>, GeneralChannel, Vec<Mission>, Vec<Model>);
 
 impl Missions {
     pub fn new(api: Arc<dyn Api>, live: &Entity<Live>, cx: &mut Context<Self>) -> Self {
@@ -58,7 +58,7 @@ impl Missions {
         Self {
             api,
             colleagues: Vec::new(),
-            general_unread: 0,
+            general: GeneralChannel::default(),
             models: Vec::new(),
             missions: None,
             error: None,
@@ -124,8 +124,13 @@ impl Missions {
         change: Change,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), Error>> {
+        let approved = change.approved(super::find(self, id), cx);
+        let own = Arc::clone(&self.api);
         let changed = ask(&self.api, cx, move |api| {
             change.apply(api, id)?;
+            if let Some(approved) = approved {
+                approved.start(own);
+            }
             api.mission(id)
         });
         cx.spawn(async move |this, cx| {
@@ -157,7 +162,17 @@ impl Missions {
 
     /// How many messages of the general channel are unread.
     pub fn general_unread(&self) -> usize {
-        self.general_unread
+        self.general.unread
+    }
+
+    /// Tells that the budget of the month is almost spent, or is spent.
+    pub fn budget_alert(&self) -> Option<BudgetAlert> {
+        self.general.budget
+    }
+
+    /// Whether all colleagues are on leave because the human did nothing for long.
+    pub fn is_everyone_away(&self) -> bool {
+        self.general.away
     }
 
     pub fn colleague(&self, id: Uuid) -> Option<&Colleague> {
@@ -211,6 +226,16 @@ impl Missions {
             }
             Ok(saved)
         })
+    }
+
+    /// Puts a colleague on leave, or ends its leave. It is known here as soon as this ends.
+    pub fn set_leave(
+        &self,
+        id: Uuid,
+        leave: Option<Leave>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Colleague, Error>> {
+        self.save(cx, move |api| api.set_leave(id, leave))
     }
 
     fn save(
@@ -316,12 +341,12 @@ impl Missions {
 
     fn fetch(&self, cx: &Context<Self>) -> Task<Result<Snapshot, Error>> {
         ask(&self.api, cx, |api| {
-            let (colleagues, unread, missions) =
-                (api.colleagues()?, api.general_unread()?, api.missions()?);
+            let (colleagues, general, missions) =
+                (api.colleagues()?, api.general_channel()?, api.missions()?);
             // A server of a previous version offers no choice.
             Ok((
                 colleagues,
-                unread,
+                general,
                 missions,
                 api.models().unwrap_or_default(),
             ))
@@ -330,9 +355,9 @@ impl Missions {
 
     fn apply(&mut self, snapshot: Result<Snapshot, Error>, cx: &mut Context<Self>) {
         match snapshot {
-            Ok((colleagues, general_unread, missions, models)) => {
+            Ok((colleagues, general, missions, models)) => {
                 self.models = models;
-                self.general_unread = general_unread;
+                self.general = general;
                 self.colleagues = colleagues;
                 self.missions = Some(missions);
                 self.error = None;
