@@ -2499,9 +2499,11 @@ fn colleagues_see_what_others_already_answered() {
         if context.replies.len() < expected.unwrap() {
             return Decision::Wait;
         }
-        let seen: Vec<_> = (context.replies.iter())
+        let mut seen: Vec<_> = (context.replies.iter())
             .map(|reply| format!("{} ({})", reply.author, reply.text.len()))
             .collect();
+        // They may have started to think in another order.
+        seen.sort();
         Decision::Say {
             text: format!("after {}", seen.join(", ")),
             channel: Channel::General,
@@ -2531,7 +2533,8 @@ fn colleagues_see_what_others_already_answered() {
             let channel = Channel::Private;
             supervisor.act(*id, Action::Say { text, channel }).unwrap();
         }
-        let said = said(3);
+        let mut said = said(3);
+        said.sort();
         assert_eq!(said, ["after ", "after Ada (6)", "after Ada (6), Bob (13)"]);
     }
 }
