@@ -25,6 +25,8 @@ const MAX_TEXT: usize = 4_000;
 const MAX_REPLY: usize = 600;
 /// Number of projects shown to the model, the latest active first.
 const MAX_PROJECTS: usize = 20;
+/// When fewer actions are left before it must answer, the model is told so.
+const FEW_ACTIONS: u32 = 4;
 /// Longest sleep: one year.
 const MAX_SLEEP_MINUTES: u64 = 365 * 24 * 60;
 
@@ -232,6 +234,13 @@ propose again what you already proposed, or what they declined: if they did, sav
 - An unanswered message of theirs, or work left undone in the journal, is something you can propose \
 to resume.";
 
+const LAST_ACTION: &str = "
+
+You did a lot in a row, and must now answer the human: you can only send a message. Give them the \
+result, from what the journal already shows, in the channel where they wrote. If something is \
+missing, or if you could not find it, say what in a few words, and ask whether to go on. Never \
+announce that you go on by yourself: you will only do so once they write.";
+
 /// A [`Brain`] that asks an [`Llm`] what to do.
 ///
 /// The colleague and its instructions, the mission, the skills, the notes and the journal, including skill inputs and outputs,
@@ -263,19 +272,22 @@ impl<L: Llm> LlmBrain<L> {
 
 impl<L: Llm> Brain for LlmBrain<L> {
     fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
+        let is_last = context.answer_within == Some(1);
         let mut request = Request {
             system: format!(
-                "{SYSTEM}{}{}",
+                "{SYSTEM}{}{}{}",
                 match context.mission.is_conversation() {
                     true => CONVERSATION,
                     false => MISSION,
                 },
                 if context.is_round { ROUND } else { "" },
+                if is_last { LAST_ACTION } else { "" },
             ),
             user: situation(context, &self.time_zone)?,
             images: Vec::new(),
             tools: match context.is_round {
                 true => round_tools(context),
+                false if is_last => last_tools(context),
                 false => tools(context),
             },
         };
@@ -408,6 +420,9 @@ fn situation(context: &Context<'_>, time_zone: &TimeZone) -> Result<String, BoxE
         }
     } else if context.shared.iter().next().is_some() {
         situation["what_you_know"] = notes(context.shared, time_zone)?.into();
+    }
+    if let Some(left) = context.answer_within.filter(|left| *left <= FEW_ACTIONS) {
+        situation["actions_left_the_last_one_being_your_answer"] = left.into();
     }
     if let Some(sprint) = context.sprint {
         situation["sprint"] = describe_sprint(sprint);
@@ -748,6 +763,13 @@ fn round_tools(context: &Context<'_>) -> Vec<Tool> {
     ];
     let mut tools = tools(context);
     tools.retain(|tool| ALLOWED.contains(&tool.name.as_str()));
+    tools
+}
+
+/// The only one when the human must be answered: some models would go on forever.
+fn last_tools(context: &Context<'_>) -> Vec<Tool> {
+    let mut tools = tools(context);
+    tools.retain(|tool| tool.name == "send_message");
     tools
 }
 
@@ -1215,6 +1237,7 @@ mod tests {
                 sprint: None,
                 promises: &[],
                 is_round: false,
+                answer_within: None,
                 projects: &[],
                 project: None,
                 reviews_left: 0,
@@ -1275,6 +1298,7 @@ mod tests {
                 sprint,
                 promises: &[],
                 is_round: false,
+                answer_within: None,
                 projects: &[],
                 project: None,
                 reviews_left: 0,
@@ -1328,6 +1352,7 @@ mod tests {
             followed: &[],
             promises: &[],
             is_round: false,
+            answer_within: None,
             sprint: None,
             projects: &[],
             project: None,
@@ -1396,6 +1421,7 @@ mod tests {
             followed: &[],
             promises: &promises,
             is_round,
+            answer_within: None,
             sprint: None,
             projects: &[],
             project: None,
@@ -1407,6 +1433,13 @@ mod tests {
             names(round_tools(&context(true))),
             ["save_note", "send_message", "wait_for_message"]
         );
+        let last = Context {
+            answer_within: Some(1),
+            ..context(false)
+        };
+        assert_eq!(names(last_tools(&last)), ["send_message"]);
+        let shown = situation(&last, &TimeZone::UTC).unwrap();
+        assert!(shown.contains("\"actions_left_the_last_one_being_your_answer\": 1"));
         let usual = names(tools(&context(false)));
         assert!(usual.contains(&"make_promise".into()));
         assert!(usual.contains(&"end_promise".into()));
@@ -1466,6 +1499,7 @@ mod tests {
                 sprint: None,
                 promises: &[],
                 is_round: false,
+                answer_within: None,
                 projects: &[],
                 project: None,
                 reviews_left: 0,
@@ -1524,6 +1558,7 @@ mod tests {
             followed: &[],
             promises: &[],
             is_round: false,
+            answer_within: None,
             sprint: None,
             projects: &[],
             project: None,
@@ -1576,6 +1611,7 @@ mod tests {
             followed: &[],
             promises: &[],
             is_round: false,
+            answer_within: None,
             sprint: None,
             projects: &[],
             project: None,
@@ -1659,6 +1695,7 @@ mod tests {
                 sprint: None,
                 promises: &[],
                 is_round: false,
+                answer_within: None,
                 projects: &projects,
                 project: open,
                 reviews_left: 1,
@@ -1727,6 +1764,7 @@ mod tests {
             followed: &["event_soon".into()],
             promises: &[],
             is_round: false,
+            answer_within: None,
             sprint: None,
             projects: &[],
             project: None,
@@ -1775,6 +1813,7 @@ mod tests {
                 sprint: None,
                 promises: &[],
                 is_round: false,
+                answer_within: None,
                 projects: &[],
                 project: None,
                 reviews_left: 0,
@@ -1822,6 +1861,7 @@ mod tests {
                 sprint: None,
                 promises: &[],
                 is_round: false,
+                answer_within: None,
                 projects: &[],
                 project: None,
                 reviews_left: 0,
@@ -1876,6 +1916,7 @@ mod tests {
                 sprint: None,
                 promises: &[],
                 is_round: false,
+                answer_within: None,
                 projects: &[],
                 project: None,
                 reviews_left: 0,

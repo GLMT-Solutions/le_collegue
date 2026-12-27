@@ -107,6 +107,9 @@ pub struct Context<'a> {
     /// Whether nobody asked for anything: the agent looks by itself at what could help
     /// the human. It can only read, write notes and send one message.
     pub is_round: bool,
+    /// In a conversation, how many decisions are left, this one included, if the human is
+    /// waiting for an answer. The last one should be a message to them.
+    pub answer_within: Option<u32>,
     /// The projects of all colleagues, the latest active first.
     pub projects: &'a [Project],
     /// The one that the agent works on, if any.

@@ -1268,6 +1268,74 @@ fn conversation(script: impl IntoIterator<Item = Decision>) -> Engine {
     engine.with_skill(SAFE).unwrap().with_skill(READ).unwrap()
 }
 
+/// Never stops looking, unless it can only answer.
+struct Endless;
+
+impl Brain for Endless {
+    fn decide(&mut self, context: &Context<'_>) -> Result<Decision, BoxError> {
+        Ok(match context.answer_within {
+            Some(1) => say("Found"),
+            left => use_skill("safe", &format!("{left:?}")),
+        })
+    }
+}
+
+#[test]
+fn the_human_is_answered_before_the_limit() {
+    let limits = Limits {
+        max_steps: 3,
+        ..Limits::default()
+    };
+    let start = |mission| {
+        let engine = Engine::new(mission, Endless).unwrap().with_limits(limits);
+        engine.with_skill(SAFE).unwrap()
+    };
+    let mission = Mission::conversation(Uuid::new_v4(), "Help").unwrap();
+    let mut engine = start(mission);
+    // Again each time that they write, without waking up by itself in between.
+    for round in 0..2 {
+        let now = at(round * 1_000);
+        engine.say(now, Channel::Private, "Look").unwrap();
+        let before = engine.journal().len();
+        assert_eq!(engine.tick(now), State::Idle);
+        assert_eq!(
+            events(&engine)[before..],
+            [
+                succeeded("safe", "Some(3)"),
+                succeeded("safe", "Some(2)"),
+                Event::AgentSaid {
+                    text: "Found".into(),
+                    channel: Channel::Private,
+                },
+                Event::Idled,
+            ]
+        );
+    }
+
+    // Nobody waits for an answer in a mission.
+    let mut engine = start(active_mission());
+    assert!(matches!(engine.tick(at(0)), State::Sleeping { .. }));
+    assert!(events(&engine).contains(&Event::StepLimitReached));
+}
+
+#[test]
+fn a_sprint_that_is_too_long_ends_with_an_answer() {
+    let plan = Decision::PlanSprint {
+        steps: vec!["Look".into(), "Tell".into()],
+    };
+    let search = || use_skill("safe", "again");
+    let script = [plan, search(), search(), say("Not done yet")];
+    let mut engine = conversation(script).with_limits(Limits {
+        max_steps: 3,
+        max_sprint_steps: 3,
+        ..Limits::default()
+    });
+    engine.say(at(0), Channel::Private, "Look").unwrap();
+    assert_eq!(engine.tick(at(0)), State::Idle);
+    assert_eq!(engine.sprint(), None);
+    assert!(!events(&engine).contains(&Event::StepLimitReached));
+}
+
 /// Can be used in a round.
 struct Read;
 const READ: Read = Read;
