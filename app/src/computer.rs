@@ -368,11 +368,12 @@ mod tests {
     fn long_commands_are_stopped_with_all_they_started() {
         let file = std::env::temp_dir().join(format!("app-test-{}", Uuid::new_v4()));
         let command = format!(
-            "echo before; (sleep 3; touch {}) & sleep 60",
+            "echo before; (sleep 5; touch {}) & sleep 60",
             file.display()
         );
         let start = Instant::now();
-        let outcome = execute(&command, Duration::from_secs(1));
+        // Enough for the shell to start, even on a busy computer.
+        let outcome = execute(&command, Duration::from_secs(3));
         assert!(start.elapsed() < Duration::from_secs(10));
         assert_eq!(outcome.code, None);
         assert_eq!(outcome.output, "before\n");

@@ -140,13 +140,21 @@ mod tests {
         assert_eq!(view.round, Some(time(540)));
 
         // Far enough for today not to count.
-        for now in ["2031-01-06T09:00", "2031-01-06T09:01", "2031-01-07T09:00"] {
+        let days = [
+            ("2031-01-06T09:00", 1),
+            ("2031-01-06T09:01", 1),
+            ("2031-01-07T09:00", 2),
+        ];
+        for (now, rounds) in days {
             let now: ZonedDateTime = format!("{now}[Europe/Paris]").parse().unwrap();
             supervisor.start_rounds(&now);
             let start = Instant::now();
             let is_resting = || {
                 let journal = supervisor.journal(talk, 0, 100).unwrap();
-                matches!(journal.last(), Some(entry) if entry.event == Event::Idled)
+                let mut events = journal.iter().map(|entry| &entry.event);
+                let is_idle = events.next_back() == Some(&Event::Idled);
+                // It may not have started yet.
+                is_idle && events.filter(|it| **it == Event::RoundStarted).count() >= rounds
             };
             while !is_resting() {
                 assert!(start.elapsed() < Duration::from_secs(10));
