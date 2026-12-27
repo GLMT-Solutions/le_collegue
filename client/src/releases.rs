@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use crate::{Error, VERSION, compatibility};
 
-const REPOSITORY: &str = "lucasGlmt/le_collegue";
+const REPOSITORY: &str = "GLMT-Solutions/le_collegue";
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// Notes of a version can be long.
 const MAX_ANSWER: u64 = 1024 * 1024;
@@ -167,7 +167,7 @@ mod tests {
         });
         let found = ask(&url).unwrap();
         assert_eq!(found, release("1.4.2"));
-        let expected = "https://github.com/lucasGlmt/le_collegue/releases/tag/v1.4.2";
+        let expected = "https://github.com/GLMT-Solutions/le_collegue/releases/tag/v1.4.2";
         assert_eq!(found.url(), expected);
         let asked = asked.join().unwrap();
         let mut names: Vec<_> = (asked.lines().skip(1))

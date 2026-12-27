@@ -22,10 +22,10 @@ docker run -d --name le-collegue --restart unless-stopped --stop-timeout 20 \
   --env-file .env -e TZ=Europe/Paris \
   -p 127.0.0.1:3000:3000 -v le-collegue:/data \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
-  ghcr.io/lucasglmt/le_collegue:latest
+  ghcr.io/glmt-solutions/le_collegue:latest
 ```
 
-`TZ` est le fuseau horaire de vos collègues. Les autres réglages sont décrits dans [`.env.example`](https://github.com/lucasGlmt/le_collegue/blob/develop/.env.example).
+`TZ` est le fuseau horaire de vos collègues. Les autres réglages sont décrits dans [`.env.example`](https://github.com/GLMT-Solutions/le_collegue/blob/develop/.env.example).
 
 > Le jeton donne tous les droits : gardez-le comme un mot de passe.
 
@@ -46,7 +46,7 @@ Le serveur ne chiffre rien lui-même. Gardez `127.0.0.1:` devant le port, puis c
 
 ## L'app
 
-[Téléchargez-la](https://github.com/lucasGlmt/le_collegue/releases/latest), puis saisissez l'adresse du serveur et votre jeton. Ils sont gardés dans le trousseau du système.
+[Téléchargez-la](https://github.com/GLMT-Solutions/le_collegue/releases/latest), puis saisissez l'adresse du serveur et votre jeton. Ils sont gardés dans le trousseau du système.
 
 | Système | Installation |
 |---|---|
@@ -72,7 +72,9 @@ L'app et le serveur ont le même numéro de version, comme `1.4.2`. Ils se compr
 | `le_collegue:latest` | La dernière version, même incompatible |
 | `le_collegue:next` | Les versions encore en test, à ne pas utiliser avec vos vraies données |
 
-L'app vous prévient quand une nouvelle version existe : elle le demande à GitHub une fois par jour, ce qui se désactive dans Administration > Réglages. Les changements sont décrits avec [chaque version](https://github.com/lucasGlmt/le_collegue/releases).
+> Jusqu'à la 1.2.0, l'image s'appelait `ghcr.io/lucasglmt/le_collegue`. Cette adresse ne reçoit plus de versions : remplacez-la par `ghcr.io/glmt-solutions/le_collegue`. Vos données ne changent pas.
+
+L'app vous prévient quand une nouvelle version existe : elle le demande à GitHub une fois par jour, ce qui se désactive dans Administration > Réglages. Les changements sont décrits avec [chaque version](https://github.com/GLMT-Solutions/le_collegue/releases).
 
 Une fois mise à niveau, la base n'est plus lisible par une version plus ancienne : pour revenir en arrière, reprenez aussi une [copie](#sauvegarder).
 

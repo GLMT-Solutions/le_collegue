@@ -28,12 +28,12 @@ cat > "$root/DEBIAN/control" <<EOF
 Package: le-collegue
 Version: $version
 Architecture: $(dpkg --print-architecture)
-Maintainer: Le Collègue <https://github.com/lucasGlmt/le_collegue/issues>
+Maintainer: Le Collègue <https://github.com/GLMT-Solutions/le_collegue/issues>
 Depends: $libraries, libvulkan1, libwayland-client0
 Recommends: gnome-keyring | kwalletmanager
 Section: utils
 Priority: optional
-Homepage: https://github.com/lucasGlmt/le_collegue
+Homepage: https://github.com/GLMT-Solutions/le_collegue
 Description: Desktop app of Le Collègue
  Talk with proactive agents that run on your server.
 EOF

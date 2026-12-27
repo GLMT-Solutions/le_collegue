@@ -400,7 +400,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("see-release").is_some());
         click(cx, "see-release");
-        let expected = "https://github.com/lucasGlmt/le_collegue/releases/tag/v999.0.0";
+        let expected = "https://github.com/GLMT-Solutions/le_collegue/releases/tag/v999.0.0";
         assert_eq!(cx.opened_url().as_deref(), Some(expected));
 
         // The settings still show it, unless the human does not want to know.

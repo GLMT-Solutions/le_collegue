@@ -52,7 +52,7 @@ Tout le projet a un seul numéro, dans `Cargo.toml`. Le début des messages de c
 
 `main` contient la version en production, `develop` la prochaine. Il faut `gh` et [git-cliff](https://git-cliff.org).
 
-1. **Prévoir** : une [milestone](https://github.com/lucasGlmt/le_collegue/milestones) porte le numéro de la version, comme `1.5.0`, et contient ses issues
+1. **Prévoir** : une [milestone](https://github.com/GLMT-Solutions/le_collegue/milestones) porte le numéro de la version, comme `1.5.0`, et contient ses issues
 2. **Développer** : sur `develop`, les commits citent les issues qu'ils terminent, comme `Closes #28`
 3. **Tester** : `just candidate` publie la `1.5.0-rc.1`, sans toucher à la version stable. À partir de là, `develop` ne reçoit que des corrections, testées dans une `rc.2`
 4. **Publier** : `just release` ouvre la pull request vers `main`. Une fois fusionnée, la CI publie la `1.5.0` et ferme la milestone, et GitHub ferme les issues citées
@@ -65,7 +65,7 @@ Pour essayer la dernière candidate à côté de votre serveur, avec ses propres
 docker run -d --name le-collegue-test --pull always \
   --env-file .env -e TZ=Europe/Paris \
   -p 127.0.0.1:3001:3000 -v le-collegue-test:/data \
-  ghcr.io/lucasglmt/le_collegue:next
+  ghcr.io/glmt-solutions/le_collegue:next
 ```
 
 Ne lui donnez pas une copie de vos vraies données : ses collègues utiliseraient aussi vos mails et votre Telegram.

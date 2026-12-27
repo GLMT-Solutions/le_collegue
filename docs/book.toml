@@ -8,6 +8,6 @@ build-dir = "../target/docs"
 
 [output.html]
 site-url = "/le_collegue/"
-git-repository-url = "https://github.com/lucasGlmt/le_collegue"
-edit-url-template = "https://github.com/lucasGlmt/le_collegue/edit/develop/docs/{path}"
+git-repository-url = "https://github.com/GLMT-Solutions/le_collegue"
+edit-url-template = "https://github.com/GLMT-Solutions/le_collegue/edit/develop/docs/{path}"
 no-section-label = true
