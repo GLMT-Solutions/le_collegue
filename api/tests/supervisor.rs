@@ -2900,9 +2900,12 @@ fn run_commands(context: &Context<'_>) -> Decision {
         text,
         channel: Channel::Private,
     };
-    let is_offered = |name| context.skills.iter().any(|skill| skill.name == name);
+    let mut skills = context.skills.iter();
+    let skill = skills.find(|skill| skill.name == "run_on_computer");
+    let has_computer = !skill.unwrap().description.contains("No computer");
     match last {
-        Some(Event::HumanSaid { text, .. }) if !is_offered("run_on_computer") => {
+        // Insists once told that there is none.
+        Some(Event::HumanSaid { text, .. }) if !has_computer && text != "whoami" => {
             say(format!("no computer for {text}"))
         }
         Some(Event::HumanSaid { text, .. }) => Decision::UseSkill {
@@ -2943,6 +2946,9 @@ fn commands_are_run_by_the_app_that_approves_them() {
     // The human must first allow it on a computer.
     ask("ls");
     said("no computer for ls");
+    // Told how to allow it, without any request that nobody could approve.
+    ask("whoami");
+    assert!(said("failed: No computer").contains("Réglages"));
     let computer = Uuid::new_v4();
     let system = "macOS, zsh".into();
     supervisor.offer_computer(computer, protocol::Computer { system });
