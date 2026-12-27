@@ -24,7 +24,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  IMAGE: ghcr.io/lucasglmt/le_collegue
+  IMAGE: ghcr.io/glmt-solutions/le_collegue
   # The same as in the Dockerfile.
   RUST_VERSION: '1.100'
 
@@ -293,7 +293,7 @@ jobs:
               echo "**Version de test** : ne l'utilisez pas avec vos vraies données."
               echo
             fi
-            echo "Serveur : \`$IMAGE:$VERSION\`. [Installer ou mettre à jour](https://lucasglmt.github.io/le_collegue/installer.html)"
+            echo "Serveur : \`$IMAGE:$VERSION\`. [Installer ou mettre à jour](https://glmt-solutions.github.io/le_collegue/installer.html)"
             .github/notes.sh "$VERSION"
           } > notes.md
           mkdir release

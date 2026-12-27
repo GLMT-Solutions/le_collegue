@@ -6,10 +6,10 @@
 
 **Des agents IA qui travaillent avec vous, sans attendre qu'on leur demande.**
 
-[![CI](https://github.com/lucasGlmt/le_collegue/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lucasGlmt/le_collegue/actions/workflows/ci.yml)
+[![CI](https://github.com/GLMT-Solutions/le_collegue/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/GLMT-Solutions/le_collegue/actions/workflows/ci.yml)
 [![Licence Apache 2.0](https://img.shields.io/badge/licence-Apache_2.0-blue)](LICENCE)
 
-[Fonctionnalités](#fonctionnalités) · [Installation](#installation) · [Documentation](https://lucasglmt.github.io/le_collegue/) · [Contribuer](#contribuer)
+[Fonctionnalités](#fonctionnalités) · [Installation](#installation) · [Documentation](https://glmt-solutions.github.io/le_collegue/) · [Contribuer](#contribuer)
 
 </div>
 
@@ -52,23 +52,23 @@ Puis lancez le serveur :
 docker run -d --name le-collegue --restart unless-stopped \
   --env-file .env -e TZ=Europe/Paris \
   -p 127.0.0.1:3000:3000 -v le-collegue:/data \
-  ghcr.io/lucasglmt/le_collegue:latest
+  ghcr.io/glmt-solutions/le_collegue:latest
 ```
 
-Il n'est joignable que depuis cette machine, et ne chiffre rien lui-même. Pour y accéder d'ailleurs, mettez devant un proxy HTTPS comme Caddy et ajoutez `-e API_HOST=votre-domaine`. Ne publiez jamais le port directement sur Internet. Le [guide](https://lucasglmt.github.io/le_collegue/installer.html#y-accéder-dailleurs) détaille aussi le VPN et le tunnel SSH.
+Il n'est joignable que depuis cette machine, et ne chiffre rien lui-même. Pour y accéder d'ailleurs, mettez devant un proxy HTTPS comme Caddy et ajoutez `-e API_HOST=votre-domaine`. Ne publiez jamais le port directement sur Internet. Le [guide](https://glmt-solutions.github.io/le_collegue/installer.html#y-accéder-dailleurs) détaille aussi le VPN et le tunnel SSH.
 
 Les autres réglages sont décrits dans [`.env.example`](.env.example).
 
 ### 2. L'app
 
-Téléchargez-la pour [macOS (puce Apple), Windows ou Linux](https://github.com/lucasGlmt/le_collegue/releases/latest), puis connectez-la à `localhost:3000` avec votre jeton. Elle n'est pas signée : votre système vous préviendra à la première ouverture.
+Téléchargez-la pour [macOS (puce Apple), Windows ou Linux](https://github.com/GLMT-Solutions/le_collegue/releases/latest), puis connectez-la à `localhost:3000` avec votre jeton. Elle n'est pas signée : votre système vous préviendra à la première ouverture.
 
 - **macOS** : Réglages Système > Confidentialité et sécurité > « Ouvrir quand même »
 - **Windows** : « Informations complémentaires », puis « Exécuter quand même »
 
 ## Contribuer
 
-Les [issues](https://github.com/lucasGlmt/le_collegue/issues) et les pull requests, vers `develop`, sont bienvenues. Le projet est écrit en Rust. Pour voir l'app avec des données inventées, sans serveur ni clé :
+Les [issues](https://github.com/GLMT-Solutions/le_collegue/issues) et les pull requests, vers `develop`, sont bienvenues. Le projet est écrit en Rust. Pour voir l'app avec des données inventées, sans serveur ni clé :
 
 ```bash
 cargo run -p app -- --demo

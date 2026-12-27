@@ -1,5 +1,5 @@
 # Builds the documentation, and publishes it from develop:
-# https://lucasglmt.github.io/le_collegue/
+# https://glmt-solutions.github.io/le_collegue/
 #
 # Actions are pinned to a commit, as a tag could be moved to another one.
 name: Documentation

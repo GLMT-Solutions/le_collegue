@@ -59,7 +59,8 @@ pub enum EngineError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// Maximum number of decisions per call to [`Engine::tick`]. Once reached,
-    /// the agent is put to sleep for [`min_sleep`](Self::min_sleep).
+    /// the agent is put to sleep for [`min_sleep`](Self::min_sleep), or waits for the human
+    /// if it ended with an answer to them.
     pub max_steps: u32,
     /// Same as [`max_steps`](Self::max_steps) while a [`Sprint`] runs. It is then
     /// stopped too.
@@ -531,6 +532,23 @@ impl Engine {
             .flatten()
     }
 
+    /// Whether this is a conversation where the agent works on what the human wrote: it has
+    /// not rested since it answered, if it did.
+    fn is_expected(&self) -> bool {
+        let mut has_answered = false;
+        for entry in self.journal.iter().rev() {
+            match entry.event {
+                Event::HumanSaid { .. } => return self.mission.is_conversation(),
+                Event::AgentSaid { .. } => has_answered = true,
+                Event::Idled | Event::RoundStarted => return false,
+                // It also sleeps before it tries again after a failure.
+                Event::Slept { .. } if has_answered => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Goes back to what the agent did before the round that started there.
     fn end_round(&mut self, now: SystemTime, start: usize) {
         let mut before = self.journal[..start].iter().rev();
@@ -697,6 +715,7 @@ impl Engine {
         // Those of a sprint are not counted with the others: it may start late, and
         // something is left to do after it.
         let (mut steps, mut sprint_steps) = (0, 0);
+        let mut left = u32::MAX;
         while steps < self.limits.max_steps && sprint_steps < self.limits.max_sprint_steps {
             match self.sprint() {
                 // It ends by itself soon enough.
@@ -704,13 +723,18 @@ impl Engine {
                 Some(_) => sprint_steps += 1,
                 None => steps += 1,
             }
+            // This one included.
+            left = match self.sprint() {
+                Some(_) => self.limits.max_sprint_steps - sprint_steps + 1,
+                None => self.limits.max_steps - steps + 1,
+            };
             let colleague = self.mission.colleague_id();
             let until = colleague.and_then(|id| (self.budget)(id, now));
             if let Some(until) = until.filter(|until| *until > now) {
                 self.log(now, Event::OutOfBudget { until });
                 self.state = State::Sleeping { until };
             } else {
-                self.step(now);
+                self.step(now, left);
             }
             after_step(self)?;
             let state = self.state();
@@ -719,6 +743,14 @@ impl Engine {
             }
         }
 
+        let last = self.journal.last().map(|entry| &entry.event);
+        if left == 1 && self.is_expected() && matches!(last, Some(Event::AgentSaid { .. })) {
+            // The human knows where it stands: they tell whether to go on.
+            let _ = self.change_sprint(now, Sprint::stop);
+            self.rest(now);
+            after_step(self)?;
+            return Ok(self.state());
+        }
         self.log(now, Event::StepLimitReached);
         if let Some(start) = self.round() {
             self.end_round(now, start);
@@ -1080,7 +1112,8 @@ impl Engine {
     }
 
     /// Asks the brain for one decision and applies it.
-    fn step(&mut self, now: SystemTime) {
+    /// `left` tells how many can be made before the agent has to stop, this one included.
+    fn step(&mut self, now: SystemTime, left: u32) {
         self.find_tools();
         if let Some(start) = self.review() {
             return self.step_review(now, start);
@@ -1121,6 +1154,7 @@ impl Engine {
             sprint: sprint.as_ref(),
             promises: &promises,
             is_round: round.is_some(),
+            answer_within: self.is_expected().then_some(left),
             projects: &projects,
             project: project.as_ref(),
             reviews_left,

@@ -91,6 +91,7 @@ fn start() -> Result<Start, Box<dyn std::error::Error>> {
 }
 
 /// The one of the app on macOS, and the name of its desktop file on Linux, to find its icon.
+/// It stays the same although the project moved: installed apps are known by it.
 const APP_ID: &str = "io.github.lucasglmt.le-collegue";
 
 fn run(start: Start) {
