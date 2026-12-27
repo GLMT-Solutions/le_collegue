@@ -1,7 +1,7 @@
 # Versions
 
 
-## 1.2.0-rc.1 (2026-12-26)
+## 1.2.0-rc.2 (2026-12-27)
 
 ### Nouveautés
 
@@ -10,6 +10,10 @@
 - Send everyone on leave when the human is away for days
 - Limit what all colleagues spend each month, with an alert before
 - Run commands on the computer of the human once approved
+
+### Corrections
+
+- Tell how to allow commands when no computer is there
 
 
 ## 1.1.0 (2026-12-26)
