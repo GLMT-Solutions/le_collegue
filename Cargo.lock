@@ -4364,6 +4364,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a588916bfdfd92e71cacef98a63d9b1f0d74d6599980d11894290e7ddefffcf7"
 
 [[package]]
+name = "inferum"
+version = "0.1.0"
+source = "git+https://github.com/GLMT-Solutions/Inferum?tag=v0.1.0#fa8d9464910558e94ac79ef80a5272bb1f84f2f1"
+dependencies = [
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "ureq",
+]
+
+[[package]]
 name = "inotify"
 version = "0.11.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4937,16 +4949,15 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 name = "llm"
 version = "1.2.1"
 dependencies = [
- "base64 0.23.1",
  "chart",
  "dotenvy",
  "engine",
+ "inferum",
  "jiff 1.1.1",
  "serde",
  "serde_json",
  "store",
  "thiserror 2.0.24",
- "ureq",
 ]
 
 [[package]]

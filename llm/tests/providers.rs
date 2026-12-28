@@ -7,7 +7,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, UNIX_EPOCH};
 
 use engine::{Colleague, Engine, Event, Mission, MissionStatus, State};
-use llm::{Anthropic, Llm, LlmBrain, LlmError, Mistral, OpenAi, Request, Usage};
+use inferum::Model;
+use inferum::blocking::Client;
+use llm::{Llm, LlmBrain, LlmError, Provider, Request, Usage};
 use serde_json::{Value, json};
 
 /// Answers one request, then returns its headers and body.
@@ -44,6 +46,12 @@ fn serve(status: &'static str, response: String) -> (String, JoinHandle<(String,
         (head, serde_json::from_slice(&body).unwrap())
     });
     (url, server)
+}
+
+/// Boxed, as when the provider is chosen at runtime.
+fn connect(provider: Provider, url: String) -> Box<dyn Llm> {
+    let model = Model::new(provider, "some-model").with_base_url(url);
+    Box::new(Client::new(model, "test-key").unwrap())
 }
 
 /// Runs an agent whose provider answers by completing the mission, and returns
@@ -90,12 +98,7 @@ fn agent_completes_its_mission_through_mistral() {
     });
     let (url, server) = serve("200 OK", response.to_string());
 
-    // Boxed, as when the provider is chosen at runtime.
-    let usage = complete_mission(Box::new(
-        Mistral::new("test-key")
-            .with_base_url(url)
-            .with_model("some-model"),
-    ));
+    let usage = complete_mission(connect(Provider::Mistral, url));
     let expected = Usage {
         input: 40,
         cached_input: 60,
@@ -122,6 +125,7 @@ fn agent_completes_its_mission_through_openai() {
         { "type": "reasoning", "summary": [] },
         {
             "type": "function_call",
+            "call_id": "call_1",
             "name": "complete_mission",
             "arguments": r#"{"summary": "Done"}"#,
         },
@@ -133,11 +137,7 @@ fn agent_completes_its_mission_through_openai() {
     }});
     let (url, server) = serve("200 OK", response.to_string());
 
-    let usage = complete_mission(Box::new(
-        OpenAi::new("test-key")
-            .with_base_url(url)
-            .with_model("some-model"),
-    ));
+    let usage = complete_mission(connect(Provider::OpenAi, url));
     let expected = Usage {
         input: 10,
         cached_input: 60,
@@ -153,7 +153,7 @@ fn agent_completes_its_mission_through_openai() {
     assert_eq!(body["tool_choice"], "required");
     assert_eq!(body["store"], false);
     assert!(!body["instructions"].as_str().unwrap().is_empty());
-    let input = body["input"].as_str().unwrap();
+    let input = body["input"][0]["content"].as_str().unwrap();
     assert!(input.contains("Say hello"), "{input}");
     assert_eq!(body["tools"][0]["type"], "function");
     assert_eq!(body["tools"][0]["name"], "sleep");
@@ -182,11 +182,7 @@ fn agent_completes_its_mission_through_anthropic() {
     });
     let (url, server) = serve("200 OK", response.to_string());
 
-    let usage = complete_mission(Box::new(
-        Anthropic::new("test-key")
-            .with_base_url(url)
-            .with_model("some-model"),
-    ));
+    let usage = complete_mission(connect(Provider::Anthropic, url));
     let expected = Usage {
         input: 10,
         cached_input: 60,
@@ -204,7 +200,7 @@ fn agent_completes_its_mission_through_anthropic() {
     assert_eq!(body["model"], "some-model");
     assert_eq!(body["tool_choice"]["type"], "auto");
     let system = body["system"].as_str().unwrap();
-    assert!(system.contains("exactly one of the tools"), "{system}");
+    assert!(system.contains("one of the tools"), "{system}");
     let user = body["messages"][0]["content"].as_str().unwrap();
     assert!(user.contains("Say hello"), "{user}");
     assert_eq!(body["tools"][0]["name"], "sleep");
@@ -222,8 +218,7 @@ fn error_status_is_reported_with_its_body() {
         tools: Vec::new(),
     };
 
-    let error = Mistral::new("test-key")
-        .with_base_url(url)
+    let error = connect(Provider::Mistral, url)
         .call_tool(&request)
         .unwrap_err();
     server.join().unwrap();
@@ -244,7 +239,7 @@ fn unusable_answers_are_metered() {
         images: Vec::new(),
         tools: Vec::new(),
     };
-    let mut mistral = Mistral::new("test-key").with_base_url(url);
+    let mut mistral = connect(Provider::Mistral, url);
     let answer = mistral.call_tool(&request).unwrap();
     server.join().unwrap();
     assert!(matches!(answer.call, Err(LlmError::InvalidResponse(_))));
@@ -266,14 +261,15 @@ fn images_are_sent_as_each_provider_expects() {
     };
     let url = "data:image/png;base64,cG5n";
 
-    let body = sent(&|url| Box::new(OpenAi::new("test-key").with_base_url(url)));
+    let body = sent(&|url| connect(Provider::OpenAi, url));
     let content = &body["input"][0]["content"];
     assert_eq!(content[0], json!({ "type": "input_text", "text": "Look" }));
     assert_eq!(content[1]["image_url"], url);
-    let body = sent(&|url| Box::new(Mistral::new("test-key").with_base_url(url)));
-    let content = &body["messages"][1]["content"];
+    let body = sent(&|url| connect(Provider::Mistral, url));
+    // Without instructions, there is no system message.
+    let content = &body["messages"][0]["content"];
     assert_eq!(content[1], json!({ "type": "image_url", "image_url": url }));
-    let body = sent(&|url| Box::new(Anthropic::new("test-key").with_base_url(url)));
+    let body = sent(&|url| connect(Provider::Anthropic, url));
     let source = &body["messages"][0]["content"][1]["source"];
     assert_eq!(source["data"], "cG5n");
 }

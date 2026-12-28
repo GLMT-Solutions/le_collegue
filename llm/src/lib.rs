@@ -1,10 +1,10 @@
 //! LLM-powered brains for the [`engine`] crate.
 //!
-//! - [`Llm`] is what a provider must implement: given a prompt and some tools,
-//!   pick one tool to call.
+//! - [`Llm`] is what a model must do: given a prompt and some tools, pick one tool
+//!   to call. The clients of [`inferum`] do so with any of its providers.
 //! - [`LlmBrain`] turns any [`Llm`] into an [`engine::Brain`].
-//! - [`Mistral`], [`OpenAi`] and [`Anthropic`] are the available providers.
-//! - [`from_env`] picks one from environment variables, Mistral by default.
+//! - [`Settings`] choose a model, and [`from_env`] connects to the one that the
+//!   environment describes, from Mistral by default.
 //!
 //! ```no_run
 //! use llm::LlmBrain;
@@ -14,35 +14,22 @@
 //! # Ok(())
 //! # }
 //! ```
-//!
-//! # Adding a provider
-//!
-//! Implement [`Llm`] by translating a [`Request`] to the provider's format and
-//! its response to a [`ToolCall`]. Prompts and decisions are handled by
-//! [`LlmBrain`]. Add it to [`Provider`] to make it available to [`from_env`].
 
 #![warn(missing_docs)]
 
-mod anthropic;
 mod brain;
-mod http;
 mod look;
-mod mistral;
-mod openai;
-mod price;
 mod provider;
 mod review;
+mod settings;
 
 use serde_json::Value;
 use thiserror::Error;
 
-pub use anthropic::Anthropic;
 pub use brain::LlmBrain;
+pub use inferum::{Price, Provider, Rates, Usage};
 pub use look::{Look, look};
-pub use mistral::Mistral;
-pub use openai::OpenAi;
-pub use price::{Price, Rates, Usage};
-pub use provider::{Provider, Settings, from_env};
+pub use settings::{Settings, from_env};
 
 /// A language model able to call tools.
 pub trait Llm: Send {
