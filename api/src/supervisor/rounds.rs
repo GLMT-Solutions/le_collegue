@@ -121,7 +121,7 @@ mod tests {
             Vec::new()
         }
 
-        // The real clock must not interfere.
+        // The real clock must not interfere, after the start.
         fn watch_pause(&self) -> Duration {
             Duration::from_secs(3600)
         }
@@ -135,18 +135,22 @@ mod tests {
         let ada = supervisor.create_colleague("Ada", "", None).unwrap();
         supervisor.create_colleague("Bob", "", None).unwrap();
         let (id, talk) = (ada.colleague.id(), ada.conversation.overview.mission.id());
-        // Later today, whatever the time, or not before tomorrow.
-        let view = supervisor.set_round(id, Some(time(540))).unwrap();
-        assert_eq!(view.round, Some(time(540)));
+        // The real clock is also looked at once, maybe after the first round: it must be
+        // far from this time.
+        let hour = (ZonedDateTime::now().hour() + 12) % 24;
+        let at = Time::constant(hour, 0, 0, 0);
+        let view = supervisor.set_round(id, Some(at)).unwrap();
+        assert_eq!(view.round, Some(at));
 
         // Far enough for today not to count.
         let days = [
-            ("2031-01-06T09:00", 1),
-            ("2031-01-06T09:01", 1),
-            ("2031-01-07T09:00", 2),
+            ("2031-01-06", "00", 1),
+            ("2031-01-06", "01", 1),
+            ("2031-01-07", "00", 2),
         ];
-        for (now, rounds) in days {
-            let now: ZonedDateTime = format!("{now}[Europe/Paris]").parse().unwrap();
+        for (day, minute, rounds) in days {
+            let now = format!("{day}T{hour:02}:{minute}[Europe/Paris]");
+            let now: ZonedDateTime = now.parse().unwrap();
             supervisor.start_rounds(&now);
             let start = Instant::now();
             let is_resting = || {
